@@ -37,6 +37,37 @@ public static class AudioHelper
 
     // plays a sound straight away, over anything else playing, with no way to stop it (a sound with no dock). path is
     // inside Assets/ (e.g. "Sounds/boom.mp3", see AppPaths), never anywhere else on the PC
+    // one of the files at random, each as likely as the weight its name ends with in brackets ("laugh1 [200].wav" is 200,
+    // "[0.5]" works, "[0]" is never picked), 1 without one, so a folder with no weights picks evenly. The weights live in
+    // the names so the folder can change without touching any script. Null if every weight is 0
+    public static string? PickWeighted(IReadOnlyList<string> files, Random? random = null)
+    {
+        var weights = files.Select(f => WeightOf(System.IO.Path.GetFileNameWithoutExtension(f))).ToList();
+        var total = weights.Sum();
+        if (total <= 0) return null;
+
+        var pick = (random ?? Random.Shared).NextDouble() * total;
+        for (var i = 0; i < files.Count; i++)
+        {
+            pick -= weights[i];
+            if (pick < 0 && weights[i] > 0) return files[i];
+        }
+        return files[weights.FindLastIndex(w => w > 0)];
+    }
+
+
+
+    // the [number] at the end of a file's name (without its extension), 1 without one
+    public static double WeightOf(string name)
+    {
+        var match = WeightPattern.Match(name);
+        return match.Success && double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var weight) ? weight : 1;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex WeightPattern = new(@"\[\s*(\d+(?:\.\d+)?)\s*\]\s*$");
+
+
+
     public static bool TryPlaySound(string path, float volume = 1.0f, string? deviceName = null)
     {
         if (TryOpenSound(path, volume, deviceName) is not { } playback) return false;
@@ -48,7 +79,7 @@ public static class AudioHelper
 
 
     // a sound ready to play (not started), e.g. for a sound dock's queue; null if it can't be (logged). A folder gives
-    // one of its sounds at random (e.g. Sounds/hype for variety)
+    // one of its sounds at random (e.g. Sounds/hype for variety), weighted by the [number] a file's name ends with (PickWeighted)
     public static SoundPlayback? TryOpenSound(string path, float volume = 1.0f, string? deviceName = null)
     {
         if (!AppPaths.TryResolveAsset(path, out var fullPath, out var error))
@@ -65,23 +96,49 @@ public static class AudioHelper
                 AppLog.WriteError($"can't play '{path}' (no sounds in that folder)");
                 return null;
             }
-            fullPath = sounds[Random.Shared.Next(sounds.Length)];
+            if (PickWeighted(sounds) is not { } picked)
+            {
+                AppLog.WriteError($"can't play '{path}' (every sound in that folder has weight 0)");
+                return null;
+            }
+            fullPath = picked;
         }
 
         if (!TryGetDeviceByString(deviceName, out var device)) return null;
 
-        AudioFileReader audioFile;
+        WaveStream audioFile;
         try
         {
-            audioFile = new AudioFileReader(fullPath) { Volume = volume };
+            audioFile = OpenFile(fullPath);
         }
         catch (Exception)
         {
-            AppLog.WriteError($"can't load sound '{path}'");
+            AppLog.WriteError($"can't load sound '{path}' ({System.IO.Path.GetFileName(fullPath)} isn't a sound it can read)");
             return null;
         }
 
-        return new SoundPlayback(device, audioFile, audioFile);
+        if (audioFile is AudioFileReader reader)
+        {
+            reader.Volume = volume;
+            return new SoundPlayback(device, reader, reader);
+        }
+        return new SoundPlayback(device, new SampleChannel(audioFile, true) { Volume = volume }.ToWaveProvider(), audioFile);
+    }
+
+
+
+    // an audio file to read: NAudio's own reader, or Windows' (Media Foundation) for what it can't read, like 24-bit
+    // "extensible" .wav files (its ACM conversion has no driver for them). Throws if neither can
+    public static WaveStream OpenFile(string fullPath)
+    {
+        try
+        {
+            return new AudioFileReader(fullPath);
+        }
+        catch (Exception)
+        {
+            return new MediaFoundationReader(fullPath);
+        }
     }
 
 

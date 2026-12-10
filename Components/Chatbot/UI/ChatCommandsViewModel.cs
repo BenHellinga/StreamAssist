@@ -1,3 +1,4 @@
+using System;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -80,12 +81,21 @@ public partial class ChatCommandsViewModel : ViewModelBase
 
 
 
-    // runs the message through the chat tree like a real one (the bot's own messages are the only ones skipped for real)
+    // treated like a real message: it goes in the chat history (so scripts reading chat, e.g. Twitch.RecentMessages, see
+    // it, with its own message id), then through the chat tree (the bot's own messages are the only ones skipped for real).
+    // It's typed in your own chat (once you're connected), so From Channel blocks let it through like yours
     [RelayCommand] private void OnSendTestPressed()
     {
         var parameters = ChatEvents.SampleChatParameters(TestUser, TestMessage, TestIsModerator, TestIsVip, TestIsSubscriber, TestIsFirstMessage);
+        parameters["messageId"] = $"test-{Guid.NewGuid():N}";
+        if (GlobalContext.ChatbotManager?.StreamerLogin is { Length: > 0 } channel)
+        {
+            parameters["channel"] = parameters["fromChannel"] = channel;
+            parameters["channelLogin"] = parameters["fromChannelLogin"] = channel;
+        }
+        _model.ChatHistory.Add(parameters);
         var ran = _model.TryMatchMessage(new ChatMatchState(TestMessage, 0, parameters));
-        TestResult = ran ? "Ran a command" : "No command matched";
+        TestResult = ran ? "Sent, ran a command" : "Sent, no command matched";
     }
 
 

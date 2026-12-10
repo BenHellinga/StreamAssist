@@ -17,6 +17,7 @@ public sealed class WidgetCardViewModel(WidgetKind kind) : ViewModelBase, IDragg
         WidgetKind.ImageParty => "Images and gifs bouncing around the screen like a DVD logo, each for its own time, with a binding for when one hits a corner",
         WidgetKind.Clip => "Plays Twitch clips with sound in Twitch's player, queued, e.g. a random one from a channel you shout out",
         WidgetKind.Plinko => "A triangle of pins that balls drop through into buckets at the bottom, as wide as their weights, with pin and land sounds; drops are queued",
+        WidgetKind.Dice => "Dice of any number of sides thrown onto a board, tumbling to a stop on fair numbers, with their total and hit and land sounds; rolls are queued",
         WidgetKind.Alert => "An image, gif or video with text under it that fades in and out for a time (or its video's length), with its sound; alerts are queued",
         _ => "A wheel of options with colours and weights that spins and lands on a winner, with tick and win sounds; spins are queued",
     };

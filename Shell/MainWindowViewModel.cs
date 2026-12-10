@@ -132,6 +132,12 @@ public partial class MainWindowViewModel : ViewModelBase
         JsonFileStore.ReportWarning = AppLog.WriteWarning;
         AppPaths.EnsureAssetFolders(); // Assets/Sounds, Images, Videos, for the user's files
 
+        // every config file changed since its last backup (e.g. edited while the app was closed) is backed up before
+        // anything loads or saves; data.db only now, while nothing has it open
+        ConfigBackups.RecordOpen();
+        BackUpChangedConfig("opened", withData: true);
+        ConfigBackups.PruneAll(); // what's expired goes (see ConfigBackups), also a deleted script's
+
         // runs (blocks, C# scripts) go on background threads from here on, so a busy one never freezes the app
         UiThread.RunsInBackground = true;
 
@@ -190,7 +196,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (freshWidgets) _widgetsComponentModel.Configs.TryCreate(ConfigSet<WidgetsConfigModel>.DefaultName);
         if (freshScripts) _scriptsComponentModel.Configs.TryCreate(ConfigSet<ScriptsConfigModel>.DefaultName);
 
-        // every binding is loaded: scripts none of them has go to Scripts/Removed (unless a file couldn't be read, then
+        // every binding is loaded: scripts none of them has are backed up and deleted (unless a file couldn't be read, then
         // its bindings' scripts would look unused), and the rest compile in the background
         if (!JsonFileStore.AnyBroken) _scriptManager.SweepUnused(BindableModel.LiveScriptIds);
         _scriptManager.CompileAll();
@@ -448,5 +454,15 @@ public partial class MainWindowViewModel : ViewModelBase
         _inputComponentManager.Dispose();
         _windowLayoutSaveManager.Dispose();
         _themeManager.Dispose();
+
+        // the save managers have written their last changes: what changed this session is backed up
+        BackUpChangedConfig("closed", withData: false);
+    }
+
+
+
+    private static void BackUpChangedConfig(string note, bool withData)
+    {
+        foreach (var (file, error) in ConfigBackups.BackUpChanged(note, withData)) AppLog.WriteWarning($"can't back up {file} ({error})");
     }
 }

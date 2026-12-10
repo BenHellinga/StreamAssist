@@ -10,7 +10,8 @@ namespace StreamAssist.Components.Chatbot.Model;
 // the app keeps what it heard. Each is the message's chat parameters (user, message, messageId, ...). Blocks step
 // through it by message id, not by position, so a message arriving meanwhile doesn't move what's being looked at.
 // It also knows who has chatted this stream (twitch doesn't say whether a message is someone's first): since the
-// stream went live, or since the app started if it was already live
+// stream went live, or since the app started if it was already live. Messages the app removed (deleted, or their
+// chatter timed out or banned through it) stay, marked deleted (twitch doesn't tell the app about other mods' removals)
 public sealed class ChatHistoryModel
 {
     // constants
@@ -27,6 +28,7 @@ public sealed class ChatHistoryModel
 
     private readonly List<IReadOnlyDictionary<string, string>> _messages; // oldest first
     private readonly HashSet<string> _chattersThisStream; // user ids
+    private readonly HashSet<string> _deleted; // message ids
 
 
 
@@ -54,6 +56,7 @@ public sealed class ChatHistoryModel
     {
         _messages = [];
         _chattersThisStream = [];
+        _deleted = [];
     }
 
 
@@ -66,9 +69,39 @@ public sealed class ChatHistoryModel
     public void Add(IReadOnlyDictionary<string, string> parameters)
     {
         _messages.Add(new Dictionary<string, string>(parameters));
-        if (_messages.Count > MaxMessages) _messages.RemoveAt(0);
+        if (_messages.Count > MaxMessages)
+        {
+            _deleted.Remove(IdOf(_messages[0]));
+            _messages.RemoveAt(0);
+        }
 
         Changed?.Invoke();
+    }
+
+
+
+    // whether the app removed it (deleted it, or timed out / banned its chatter)
+    public bool IsDeleted(string messageId) => _deleted.Contains(messageId);
+
+
+
+    // the app deleted it
+    public void MarkDeleted(string messageId)
+    {
+        if (_messages.Any(m => IdOf(m) == messageId) && _deleted.Add(messageId)) Changed?.Invoke();
+    }
+
+
+
+    // the app timed out or banned them (a login, an @ in front is fine; their display name works too): twitch removes
+    // their messages from chat
+    public void MarkUserRemoved(string user)
+    {
+        var name = user.Trim().TrimStart('@');
+        var added = false;
+        foreach (var message in _messages)
+            if (Is(message, "userLogin", name) || Is(message, "user", name)) added |= _deleted.Add(IdOf(message));
+        if (added) Changed?.Invoke();
     }
 
 
@@ -129,8 +162,20 @@ public sealed class ChatHistoryModel
         if (_messages.Count == 0) return;
 
         _messages.Clear();
+        _deleted.Clear();
         Changed?.Invoke();
     }
+
+
+
+    // helpers
+
+
+
+    private static string IdOf(IReadOnlyDictionary<string, string> message) => message.TryGetValue("messageId", out var id) ? id : "";
+
+    private static bool Is(IReadOnlyDictionary<string, string> message, string key, string name) =>
+        name != "" && message.TryGetValue(key, out var value) && value.Equals(name, StringComparison.OrdinalIgnoreCase);
 }
 
 

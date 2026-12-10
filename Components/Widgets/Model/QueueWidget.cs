@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
+using System.Threading.Tasks;
+using StreamAssist.Components.OutputConsole.Model;
+using StreamAssist.Core.Utilities;
 using StreamAssist.Scripting;
 
 namespace StreamAssist.Components.Widgets.Model;
@@ -12,7 +15,9 @@ namespace StreamAssist.Components.Widgets.Model;
 // needs (the widget's settings as they were when it was queued), so nothing changes it once it's queued. Its label is
 // what its queue row says (a script's own, the binding's name, "Manual" from its box). WhenStarts / WhenEnds are the
 // caller's (a script's task, a block's When Done), called on the UI thread. Its clock (Elapsed) is how far into it it
-// is: it stops while its widget is paused, so everything timed by it (a spin's turn, an alert's fade) waits with it
+// is: it stops while its widget is paused, so everything timed by it (a spin's turn, an alert's fade) waits with it. It
+// starts below 0 by its Start Delay: the widget already shows it (a wheel's new options, a board's new buckets), and
+// everything timed by its clock waits until 0
 public abstract class WidgetRun
 {
     // private
@@ -36,8 +41,15 @@ public abstract class WidgetRun
     public Action? WhenStarts { get; init; }
     public Action<RunOutcome>? WhenEnds { get; init; }
 
-    // how long it has run, not counting its pauses (0 while it waits)
-    public TimeSpan Elapsed => StartedAt is { } started ? (_pausedAt ?? DateTime.UtcNow) - started - _pausedFor : TimeSpan.Zero;
+    // work it needs done before it can start (a roll's physics, done in the background from when it's queued): its turn
+    // waits for it, and its clock starts once it's done
+    public Task? Ready { get; protected set; }
+
+    // seconds it shows before it goes (its widget's Start Delay when it was queued)
+    public double StartDelay { get; internal set; }
+
+    // how long it has run, not counting its pauses or its Start Delay (below 0 during that; 0 while it waits)
+    public TimeSpan Elapsed => StartedAt is { } started ? (_pausedAt ?? DateTime.UtcNow) - started - _pausedFor - TimeSpan.FromSeconds(StartDelay) : TimeSpan.Zero;
 
 
 
@@ -79,7 +91,8 @@ public abstract class WidgetRun
 // others, and starts once the one before it has ended. The WidgetManager times the one running and calls Finish; Skip
 // ends it early, Remove takes a waiting one out (or skips the running one), Clear does both to everything. Paused, the
 // running one's clock stops (where the kind can stop it: PausesRuns) and nothing new starts until it's resumed. Turned
-// off, it takes nothing new and ends what it had; the queue and its pause only live while the app runs
+// off, it takes nothing new and ends what it had; the queue and its pause only live while the app runs. Its Start Delay
+// (saved) is how long each run shows before it goes
 public abstract class QueueWidget : WidgetModel
 {
     // private
@@ -89,6 +102,7 @@ public abstract class QueueWidget : WidgetModel
     private readonly List<WidgetRun> _waiting;
     private WidgetRun? _current;
     private int _nextId;
+    private double _startSeconds;
 
 
 
@@ -101,6 +115,18 @@ public abstract class QueueWidget : WidgetModel
     [JsonIgnore] public IReadOnlyList<WidgetRun> Runs => _current == null ? _waiting.ToList() : [_current, .. _waiting]; // the running one first
     [JsonIgnore] public bool IsRunning => _current != null;
     [JsonIgnore] public bool IsPaused { get; private set; }
+    [JsonIgnore] public double StartSeconds => _startSeconds;
+
+    public const double MaxStartSeconds = 60;
+
+
+
+    [JsonInclude] [JsonPropertyName("startSeconds")]
+    private double JsonStartSeconds
+    {
+        get => _startSeconds;
+        set => _startSeconds = value is >= 0 and <= MaxStartSeconds ? value : 0;
+    }
 
     // whether a running one stops with it (a clip can't: Twitch's player can't be paused from outside, so it plays on and
     // only the queue waits)
@@ -128,6 +154,7 @@ public abstract class QueueWidget : WidgetModel
         _waiting = [];
         _current = null;
         _nextId = 0;
+        _startSeconds = 0;
     }
 
 
@@ -150,6 +177,23 @@ public abstract class QueueWidget : WidgetModel
         PausedChanged?.Invoke();
         RaiseDrawChanged();
         StartNext(); // resumed with nothing running: the next one's turn (raises QueueChanged either way)
+    }
+
+
+
+    // how long each run queued from now on shows before it goes (a running or waiting one keeps its own)
+    public bool TrySetStartSeconds(double seconds)
+    {
+        if (!(seconds >= 0 && seconds <= MaxStartSeconds))
+        {
+            AppLog.WriteError($"can't set {Kind.ToString().ToLowerInvariant()} '{Name}' start delay to {seconds}, it's 0 to {MaxStartSeconds} seconds");
+            return false;
+        }
+        if (seconds == _startSeconds) return true;
+
+        _startSeconds = seconds;
+        RaiseSettingsChanged();
+        return true;
     }
 
 
@@ -209,6 +253,7 @@ public abstract class QueueWidget : WidgetModel
         if (IsDisabled) return false;
 
         run.Id = ++_nextId;
+        run.StartDelay = _startSeconds;
         _waiting.Add(run);
         if (_current == null) StartNext();
         else QueueChanged?.Invoke();
@@ -244,6 +289,12 @@ public abstract class QueueWidget : WidgetModel
         }
 
         var run = _waiting[0];
+        if (run.Ready is { IsCompleted: false } ready)
+        {
+            ready.ContinueWith(_ => UiThread.Post(StartNext), TaskScheduler.Default); // still getting ready: its turn once it is
+            QueueChanged?.Invoke();
+            return;
+        }
         _waiting.RemoveAt(0);
         _current = run;
         run.StartedAt = DateTime.UtcNow;

@@ -21,7 +21,10 @@
     </UserControl.Styles>
 
     <!-- one row per button: name | bind box (once it has a name) | ▶ press (dimmed while it can't run: unbound or disabled) | × delete. The last row is the empty one.
-         Dropping a row's binding on another row moves it before that one (the line above it lights up) -->
+         Dropping a row's binding on another row moves it before that one (the line above it lights up).
+         The row's grid is left-aligned, so its star column is only as wide as the name and bind box need: ▶ and × follow
+         right after them, and once the dock is too narrow they stay at its right edge and the boxes are cut off
+         (the bind box first, then the name) a gap before them, so ▶ is always there to press -->
 
     <ScrollViewer Classes="Gapped">
         <ItemsControl ItemsSource="{Binding Rows}" Margin="{s:Gap ScrollInset}">
@@ -37,16 +40,17 @@
                             DragDrop.DragOver="OnRowDragOver"
                             DragDrop.DragLeave="OnRowDragLeave"
                             DragDrop.Drop="OnRowDrop">
-                        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                          <Grid Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="{DynamicResource SmallHorizontalGap}" ClipToBounds="True">
 
                             <!-- the empty row at the end is a ghost box until a name is typed -->
-                            <TextBox MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" VerticalAlignment="Top"
+                            <TextBox Grid.Column="0" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" VerticalAlignment="Top"
                                      Classes.New="{Binding Name, Converter={x:Static StringConverters.IsNullOrEmpty}}"
                                      Text="{Binding Name}" PlaceholderText="New button…"/>
 
                             <!-- bind box: the button's name (grey until bound), click to edit its binding below, green =
                                  bound, red = disabled, flashes when it runs. A labelled binding adds its label as a line -->
-                            <Border Classes="Panel Droppable Clickable"
+                            <Border Grid.Column="1" HorizontalAlignment="Left" Classes="Panel Droppable Clickable"
                                     Classes.Bound="{Binding IsBound}"
                                     Classes.Disabled="{Binding IsDisabled}"
                                     Classes.Triggered="{Binding IsTriggered}"
@@ -75,18 +79,19 @@
                                     </Panel>
                                 </Grid>
                             </Border>
+                          </Grid>
 
-                            <Button Classes="Square Medium" VerticalAlignment="Top"
+                            <Button Grid.Column="1" Classes="Square Medium" VerticalAlignment="Top"
                                     Command="{Binding PressPressedCommand}" IsVisible="{Binding ShowBindBox}"
                                     Opacity="{Binding !CanPress, Converter={x:Static ui:DockView.DimWhenTrue}}">
                                 <Path Classes="Icon" Data="{StaticResource PlayIcon}"/>
                             </Button>
 
-                            <Button Classes="Square Medium" VerticalAlignment="Top"
+                            <Button Grid.Column="2" Classes="Square Medium" VerticalAlignment="Top"
                                     Command="{Binding DeletePressedCommand}" IsVisible="{Binding ShowBindBox}">
                                 <Path Classes="Icon Line" Data="{StaticResource CrossIcon}"/>
                             </Button>
-                        </StackPanel>
+                        </Grid>
                     </Border>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>

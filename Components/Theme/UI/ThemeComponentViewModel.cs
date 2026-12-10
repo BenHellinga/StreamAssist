@@ -1,3 +1,4 @@
+using StreamAssist.Components.Theme.Background;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -70,7 +71,7 @@ public sealed partial class ThemeComponentViewModel : ViewModelBase
     public ThemeComponentViewModel(ThemeComponentModel model)
     {
         _model = model;
-        _configBar = new(_model.Configs);
+        _configBar = new(_model.Configs, ThemeManager.FileName);
         _noConfig = new();
         _colors = ThemePalette.Colors.Select(c => new ThemeColorRowViewModel(_model, c.Key, c.Label)).ToList();
         _styles = Rows(SpacingRecipes.StyleValues);

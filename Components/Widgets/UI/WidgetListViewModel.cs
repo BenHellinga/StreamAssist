@@ -1,3 +1,4 @@
+using StreamAssist.Components.Widgets.Background;
 using System.Collections.ObjectModel;
 using System.Linq;
 using StreamAssist.Components.Blocks.UI;
@@ -54,7 +55,7 @@ public partial class WidgetListViewModel : ViewModelBase, IDroppable
     {
         _model = model;
         _inputs = inputs;
-        _configBar = new(_model.Configs);
+        _configBar = new(_model.Configs, WidgetsSaveManager.FileName);
         Widgets = [];
 
         ShowConfig();

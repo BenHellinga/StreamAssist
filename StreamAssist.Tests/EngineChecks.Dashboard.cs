@@ -383,6 +383,13 @@ internal static partial class EngineChecks
         Check("App Console: the app console's own lines, can't be turned off, Dock Message can't write there",
             dash.AppConsoleDock.Lines == StreamAssist.Components.OutputConsole.Model.AppLog.Lines && !dash.AppConsoleDock.CanDisable
             && !dash.TryWriteToDock("app console", "hi", out var consoleError) && consoleError.Contains("app console"));
+        var plain = cfg.TryAddDock(Console) ? cfg.Docks[^1] : null;
+        dash.TryWriteToDock(plain!.Name, "stamped", out _);
+        dash.TryWriteToDock(plain.Name, "plain", false, out _);
+        Check("console docks: a line gets the time in front, unless it's written without", plain.Lines[^2].StartsWith('[') && plain.Lines[^2].EndsWith("] stamped")
+            && plain.Lines[^1] == "plain");
+        Check("docks: HasDock knows the config's own and the built-in ones by name (case ignored), any kind; No Dock isn't one",
+            dash.HasDock("indicators") == (D("Indicators") != null) && dash.HasDock("app console") && dash.HasDock(" TIMERS ") && !dash.HasDock("No Dock") && !dash.HasDock("Nope"));
 
         // indicators: an indicator dock's rows, on / off / toggle by dock and row name (case ignored), unknown until set
         var indDock = (cfg.TryAddDock(StreamAssist.Components.Dashboard.Model.DockKind.Indicator) ? D("Indicators") : null)!;
@@ -423,6 +430,18 @@ internal static partial class EngineChecks
     // ---- sound docks: one at a time in order, stop / skip, a turned-off dock plays nothing (pretend sounds) ----
     private static void SoundQueue()
     {
+        // a folder's random sound: weighted by the [number] its name ends with, 1 without, 0 never
+        var weighted = StreamAssist.Components.Audio.Background.AudioHelper.WeightOf;
+        Check("sound folders: a file's weight is the [number] its name ends with", weighted("laugh1 [200]") == 200 && weighted("odd [ 0.5 ]") == 0.5
+            && weighted("laugh1") == 1 && weighted("[5] at the start") == 1 && weighted("whatever_this_is [10]") == 10);
+        var files = new[] { "a [200].wav", "b [20].wav", "c [0].wav", "d.wav" };
+        var rng = new Random(7);
+        var picks = Enumerable.Range(0, 22100).Select(_ => StreamAssist.Components.Audio.Background.AudioHelper.PickWeighted(files, rng)).GroupBy(f => f!).ToDictionary(g => g.Key, g => g.Count());
+        Check("sound folders: picked as often as their weights, weight 0 never", !picks.ContainsKey(files[2]) && picks[files[0]] > picks[files[1]] * 7
+            && picks[files[1]] > picks[files[3]] * 10 && picks.GetValueOrDefault(files[3]) > 0);
+        Check("sound folders: every weight 0 picks nothing, no weights picks evenly", StreamAssist.Components.Audio.Background.AudioHelper.PickWeighted(["x [0].wav"]) == null
+            && Enumerable.Range(0, 400).Select(_ => StreamAssist.Components.Audio.Background.AudioHelper.PickWeighted(["p.wav", "q.wav"], rng)).Distinct().Count() == 2);
+
         var played = new List<string>();
         var stopped = new List<string>();
         var sounds = new SoundsModel();

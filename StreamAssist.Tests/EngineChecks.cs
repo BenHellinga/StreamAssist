@@ -109,6 +109,7 @@ internal static partial class EngineChecks
         ListTypeFilter();
         WidgetModels();
         PlinkoModels();
+        DiceModels();
         ClipModels();
         AlertModels();
         await ImagePartyModels();

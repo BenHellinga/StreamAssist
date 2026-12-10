@@ -317,6 +317,10 @@ public sealed class WidgetManager : IDisposable
                 state["frame"] = FrameJson(plinko.Frame());
                 break;
 
+            case DiceWidget dice:
+                state["roll"] = dice.Rolling is { Motion: not null } rolling ? DiceJson(rolling) : null;
+                break;
+
             case ImagePartyWidget party:
                 state["canvas"] = new JsonArray(party.CanvasWidth, party.CanvasHeight);
                 state["items"] = new JsonArray([.. party.Frame().Select(i => (JsonNode)new JsonObject
@@ -325,7 +329,8 @@ public sealed class WidgetManager : IDisposable
                 break;
 
             case ClipWidget clip:
-                state["clip"] = clip.Playing is { } play ? new JsonObject { ["id"] = play.Clip.Id, ["run"] = play.Id } : null;
+                // sent once its start delay is over (Twitch's player starts as soon as it has it)
+                state["clip"] = clip.Playing is { } play && play.Elapsed >= TimeSpan.Zero ? new JsonObject { ["id"] = play.Clip.Id, ["run"] = play.Id } : null;
                 break;
 
             case AlertWidget alert:
@@ -355,6 +360,58 @@ public sealed class WidgetManager : IDisposable
         ["counts"] = new JsonArray([.. frame.Counts.Select(c => (JsonNode)c)]),
         ["result"] = frame.Result is { } result ? new JsonObject { ["text"] = result.Text, ["color"] = result.Color, ["alpha"] = Math.Round(result.Alpha, 3) } : null,
     };
+
+
+
+    // a roll: the board, every die's shape (once per number of sides: its corners, and each face's corners, number and
+    // directions), each die's numbers and path (x, y, height and turn, flattened, every DiceMotion.SampleSeconds), how
+    // far in it is.
+    // The page works out where each die is and how it's turned the same way DiceWidget.Frame does
+    private static JsonObject DiceJson(DiceRun run)
+    {
+        var motion = run.Motion!;
+        static JsonArray Vector(V3 v) => [Math.Round(v.X, 4), Math.Round(v.Y, 4), Math.Round(v.Z, 4)];
+        var shapes = new JsonObject();
+        foreach (var shape in motion.Dice.Select(d => d.Shape).Distinct())
+            shapes[shape.Sides.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+            {
+                ["vertices"] = new JsonArray([.. shape.Vertices.Select(v => (JsonNode)Vector(v))]),
+                ["faces"] = new JsonArray([.. shape.Faces.Select(f => (JsonNode)new JsonObject
+                {
+                    ["corners"] = new JsonArray([.. f.Corners.Select(c => (JsonNode)c)]),
+                    ["label"] = f.Label,
+                    ["center"] = Vector(f.Center),
+                    ["normal"] = Vector(f.Normal),
+                    ["right"] = Vector(f.Right),
+                    ["up"] = Vector(f.Up),
+                    ["size"] = Math.Round(f.Size, 4),
+                })]),
+            };
+
+        return new()
+        {
+            ["run"] = run.Id,
+            ["board"] = new JsonArray(run.BoardWidth, run.BoardHeight),
+            ["dieSize"] = run.DieSize,
+            ["shapes"] = shapes,
+            ["dice"] = new JsonArray([.. motion.Dice.Select(d => (JsonNode)new JsonObject
+            {
+                ["sides"] = d.Shape.Sides,
+                ["result"] = d.Result,
+                ["color"] = DiceWidget.ColorOf(d.Color, run.Color),
+                ["numberColor"] = DiceWidget.ColorOf(d.NumberColor, run.NumberColor),
+                ["shown"] = d.Shown,
+                ["big"] = d.ShowBig || d.Shape.Sides > DiceNumbers.BigAbove,
+                ["path"] = new JsonArray([.. d.Path.Select((v, i) => (JsonNode)Math.Round(v, i % DieRoll.Stride < 3 ? 2 : 4))]),
+            })]),
+            ["sampleMs"] = DiceMotion.SampleSeconds * 1000,
+            ["lengthMs"] = motion.Seconds * 1000,
+            ["showMs"] = run.ShowSeconds * 1000,
+            ["total"] = run.ShowTotal && motion.Dice.Count > 1 ? motion.Total : null,
+            ["elapsedMs"] = run.Elapsed.TotalMilliseconds,
+            ["paused"] = run.IsPaused, // frozen there until it's sent again
+        };
+    }
 
 
 
@@ -634,6 +691,11 @@ public sealed class WidgetManager : IDisposable
                 SendState(plinko.Name);
                 break;
 
+            case DiceRun roll when Owner(run) is DiceWidget dice:
+                SendState(dice.Name);
+                Time(run, ct => RunDiceAsync(dice, roll, ct));
+                break;
+
             case ClipRun clip when Owner(run) is ClipWidget widget:
                 Time(run, ct => RunClipAsync(widget, clip, ct));
                 break;
@@ -724,6 +786,48 @@ public sealed class WidgetManager : IDisposable
         catch (OperationCanceledException)
         {
             // skipped, the wheel stopped being in use, or the app is closing
+        }
+    }
+
+
+
+    // dice: a hit sound each time they hit the table, an edge or each other (at most once every MinTickGap), the land
+    // sound once they stop (they land, showing their numbers), then once those have shown for their time it's finished
+
+
+
+    private async Task RunDiceAsync(DiceWidget dice, DiceRun run, CancellationToken ct)
+    {
+        try
+        {
+            if (run.Motion is not { } motion)
+            {
+                _timings.Remove(run);
+                dice.Finish(run, StreamAssist.Scripting.RunOutcome.Skipped); // its physics failed (logged)
+                return;
+            }
+            var (hit, land) = Sounds($"dice '{dice.Name}'", run.OutputDevice, (run.Hit.Path, run.Hit.Volume, "hit"), (run.Land.Path, run.Land.Volume, "land"));
+
+            TimeSpan? last = null;
+            foreach (var at in motion.Hits)
+            {
+                if (last is { } before && at - before < MinTickGap) continue;
+                last = at;
+                await WaitUntilAsync(run, at, ct);
+                hit?.Invoke();
+            }
+
+            var length = TimeSpan.FromSeconds(motion.Seconds);
+            await WaitUntilAsync(run, length, ct);
+            land?.Invoke();
+            dice.Land(run);
+            await WaitUntilAsync(run, length + TimeSpan.FromSeconds(run.ShowSeconds), ct);
+            _timings.Remove(run);
+            dice.Finish(run);
+        }
+        catch (OperationCanceledException)
+        {
+            // skipped, the widget stopped being in use, or the app is closing
         }
     }
 
@@ -821,6 +925,8 @@ public sealed class WidgetManager : IDisposable
     {
         try
         {
+            await WaitUntilAsync(run, TimeSpan.Zero, ct); // its start delay
+            SendState(clip.Name);
             await Task.Delay(TimeSpan.FromSeconds(run.Clip.Seconds + ClipWidget.LoadSeconds), ct);
             _timings.Remove(run);
             clip.Finish(run);
@@ -890,7 +996,7 @@ public sealed class WidgetManager : IDisposable
             }
             try
             {
-                wave = new AudioFileReader(full);
+                wave = AudioHelper.OpenFile(full);
             }
             catch (Exception)
             {

@@ -15,7 +15,8 @@ internal static partial class EngineChecks
         string LastError() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.Last(l => l.Contains("] error - ")); }
         string LastLine() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.Last(); }
 
-        var folder = Path.Combine(Path.GetTempPath(), "streamassist-scripts-" + Guid.NewGuid().ToString("N"));
+        var config = Path.Combine(Path.GetTempPath(), "streamassist-scripts-" + Guid.NewGuid().ToString("N")); // its own Config/: backups go in its Backups/
+        var folder = Path.Combine(config, "Scripts");
         var scripts = new ScriptManager(folder, watch: false);
         var before = BindableModel.Scripts;
         BindableModel.Scripts = scripts;
@@ -231,13 +232,15 @@ internal static partial class EngineChecks
                 new("isVip", ValueKind.Bool, "vip"), new("event", ValueKind.Text, "a keyword"), new("missing", ValueKind.Text, "never passed")]);
             Check("scripts: P isn't rewritten when it's the same", File.GetLastWriteTimeUtc(generated) == stamp);
 
-            // sweeping: files no binding has go to Removed
+            // sweeping: files no binding has are backed up and deleted
             File.WriteAllText(scripts.PathOf("orphanscript1"), "// nobody's");
             File.WriteAllText(Path.Combine(scripts.GeneratedFolder, "orphanscript1.cs"), "// nobody's");
             copy.Dispose();
             scripts.SweepUnused(BindableModel.LiveScriptIds);
-            Check("scripts: unused files are moved to Removed, used ones stay", !File.Exists(scripts.PathOf("orphanscript1"))
-                && File.Exists(Path.Combine(scripts.RemovedFolder, "orphanscript1.cs")) && File.Exists(scripts.PathOf(id)));
+            var orphanBackups = Directory.Exists(scripts.BackupFolderOf("orphanscript1")) ? Directory.GetFiles(scripts.BackupFolderOf("orphanscript1")) : [];
+            Check("scripts: an unused script is backed up and deleted, used ones stay", !File.Exists(scripts.PathOf("orphanscript1"))
+                && orphanBackups.Length == 1 && orphanBackups[0].EndsWith("-removed.cs") && File.ReadAllText(orphanBackups[0]) == "// nobody's"
+                && File.Exists(scripts.PathOf(id)) && scripts.BackupFolderOf("orphanscript1").StartsWith(Path.Combine(config, "Backups", "Scripts")));
             Check("scripts: an unused script's P goes, a used one's stays", !File.Exists(Path.Combine(scripts.GeneratedFolder, "orphanscript1.cs")) && File.Exists(generated));
 
             binding.Dispose();
@@ -248,7 +251,7 @@ internal static partial class EngineChecks
         {
             BindableModel.Scripts = before;
             scripts.Dispose();
-            try { Directory.Delete(folder, true); } catch (IOException) { }
+            try { Directory.Delete(config, true); } catch (IOException) { }
         }
     }
 }

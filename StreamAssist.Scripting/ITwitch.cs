@@ -24,6 +24,12 @@ public interface ITwitch
     /// <summary>Whether the bot account is connected.</summary>
     bool IsBotConnected { get; }
 
+    /// <summary>Your account's login name ("" until it's connected).</summary>
+    string StreamerLogin { get; }
+
+    /// <summary>The bot account's login name ("" until it's connected).</summary>
+    string BotLogin { get; }
+
 
 
     // chat
@@ -43,7 +49,7 @@ public interface ITwitch
     /// <summary>Deletes a chat message by its id, e.g. <c>Parameters["messageId"]</c> (the bot or you has to be a moderator).</summary>
     Task DeleteMessageAsync(string messageId);
 
-    /// <summary>The last 100 chat messages since the app started, oldest first.</summary>
+    /// <summary>The last 100 chat messages since the app started, oldest first (ones the app removed are kept, <see cref="ChatMessage.IsDeleted"/>).</summary>
     IReadOnlyList<ChatMessage> RecentMessages { get; }
 
 
@@ -214,6 +220,9 @@ public sealed record ChatMessage(IReadOnlyDictionary<string, string> Parameters)
 
     /// <summary>Whether it was the chatter's first message this stream (since it went live, or since the app started).</summary>
     public bool IsFirstMessage => Get("isFirstMessage") == "true";
+
+    /// <summary>Whether the app removed it: deleted it, or timed out or banned its chatter (other mods' removals aren't seen).</summary>
+    public bool IsDeleted { get; init; }
 
     private string Get(string name) => Parameters.TryGetValue(name, out var value) ? value : "";
 }

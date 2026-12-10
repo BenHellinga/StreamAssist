@@ -1,0 +1,106 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Widgets.UI.DiceBodyView"
+             x:DataType="ui:DiceBodyViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Widgets.UI"
+        xmlns:s="using:StreamAssist.Styles">
+
+    <!-- a Dice widget's board size (the OBS source's), its Queue heading, its rolls' settings under Parameters (a label and
+         a box per row, a sound's Browse… right after its box), a divider, its queue; then a divider and its preview. The
+         vertical divider runs the body's full height, both sides pad ContentPadding (laid out like the Plinko box) -->
+
+    <Grid ColumnDefinitions="Auto,Auto,*">
+
+        <!-- the left column: its settings and Queue heading padded, a divider edge to edge, then its queue padded -->
+        <StackPanel Grid.Column="0" VerticalAlignment="Top">
+            <StackPanel Spacing="{DynamicResource MediumVerticalGap}" Margin="{s:Gap PadAll}">
+                <!-- the board: the size to give its browser source in OBS -->
+                <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto"
+                      RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Board Width:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding BoardWidthInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Board Height:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding BoardHeightInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                </Grid>
+
+                <ContentControl Content="{Binding Queue}"/>
+
+                <!-- Parameters: the roll settings every Add to Queue (and a script's roll) starts from; a script's changes are saved here -->
+                <StackPanel Spacing="{DynamicResource MediumVerticalGap}" IsVisible="{Binding Queue.IsParametersOpen}">
+                    <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                          RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Dice:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding DiceInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="e.g. 2d6 1d20"/>
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Roll Time (s):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding RollSecondsInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Show Time (s):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="2" Grid.Column="1" Classes="Commit" Text="{Binding ShowSecondsInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Die Size:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="3" Grid.Column="1" Classes="Commit" Text="{Binding DieSizeInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="Colour:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="4" Grid.Column="1" Classes="Commit" Text="{Binding ColorInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="#RRGGBB"/>
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Classes="Label Colon" Text="Number Colour:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="5" Grid.Column="1" Classes="Commit" Text="{Binding NumberColorInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="#RRGGBB"/>
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" Classes="Label Colon" Text="Show Total:" VerticalAlignment="Center"/>
+                        <CheckBox Grid.Row="6" Grid.Column="1" IsChecked="{Binding ShowTotal}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+
+                        <TextBlock Grid.Row="7" Grid.Column="0" Classes="Label Colon" Text="Hit Sound:" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBox Classes="Commit" Text="{Binding HitSoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PlaceholderText="Empty: the built-in tick"/>
+                            <Button Content="Browse…" Command="{Binding BrowseHitPressedCommand}" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="8" Grid.Column="0" Classes="Label Colon" Text="Land Sound:" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Row="8" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBox Classes="Commit" Text="{Binding LandSoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PlaceholderText="Empty: the built-in chime"/>
+                            <Button Content="Browse…" Command="{Binding BrowseLandPressedCommand}" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="9" Grid.Column="0" Classes="Label Colon" Text="Hit Volume:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="9" Grid.Column="1" Classes="Commit" Text="{Binding HitVolumeInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="10" Grid.Column="0" Classes="Label Colon" Text="Land Volume:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="10" Grid.Column="1" Classes="Commit" Text="{Binding LandVolumeInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="11" Grid.Column="0" Classes="Label Colon" Text="Output Device:" VerticalAlignment="Center"/>
+                        <ComboBox Grid.Row="11" Grid.Column="1" HorizontalAlignment="Left"
+                                  ItemsSource="{Binding OutputDevices}" SelectedItem="{Binding SelectedOutputDevice}"/>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+
+            <Border Classes="Divider"/>
+
+            <ContentControl Content="{Binding Queue.List}" Margin="{s:Gap PadAll}"/>
+        </StackPanel>
+
+        <Border Grid.Column="1" Classes="VerticalDivider"/>
+
+        <ui:DicePreview Grid.Column="2" Margin="{s:Gap PadAll}"
+                        MinWidth="{DynamicResource WidgetPreviewMinWidth}" MinHeight="{DynamicResource WidgetPreviewMinHeight}"
+                        Frame="{Binding PreviewFrame}"/>
+
+    </Grid>
+
+</UserControl>

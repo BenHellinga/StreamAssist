@@ -10,7 +10,7 @@ namespace StreamAssist.Scripting;
 /// The widgets drawn on stream (the Widgets tab), found by name in the widgets config in use. An unknown widget, or
 /// one of another kind, is an error (a <see cref="StreamAssistException"/>). Files are inside Assets (e.g. "Images/hat.png").
 /// <para>
-/// Wheels, plinko boards, alerts and clips are queues: each spin, drop, alert or clip waits its turn, and its task
+/// Wheels, plinko boards, dice, alerts and clips are queues: each spin, drop, roll, alert or clip waits its turn, and its task
 /// finishes once it has ended (await it, or don't to carry on straight away). Anything set in the request also becomes
 /// the widget's settings in its box (saved); anything left null uses what the box has. A widget that's off ignores
 /// new ones (<see cref="RunOutcome.Ignored"/>); hidden, it still runs, just not on stream.
@@ -33,7 +33,7 @@ public interface IWidgets
 
 
 
-    /// <summary>Whether a wheel, plinko board, alert or clip widget has one running now (spinning, dropping, showing, playing).</summary>
+    /// <summary>Whether a wheel, plinko board, dice, alert or clip widget has one running now (spinning, dropping, rolling, showing, playing).</summary>
     bool IsRunning(string widget);
 
     /// <summary>How many are waiting behind the one running.</summary>
@@ -94,6 +94,23 @@ public interface IWidgets
 
     /// <summary>The last finished drop: every bucket in landing order, and its result (most landed in, or the sum, as the widget is set).</summary>
     PlinkoResult GetPlinkoResult(string plinko);
+
+
+
+    // dice
+
+
+
+    /// <summary>
+    /// Queues a roll and finishes once the dice have landed and shown for their Show Time. Its dice and settings become
+    /// the widget's (null: its own). Each die's number is picked when the roll starts, every face as likely, e.g.
+    /// <c>var roll = await Widgets.RollDiceAsync("Dice", new DiceRoll { Dice = Die.Parse("2d6") });</c> then
+    /// <c>roll.Total</c> or <c>roll.Rolls</c>.
+    /// </summary>
+    Task<DiceResult> RollDiceAsync(string dice, DiceRoll? roll = null);
+
+    /// <summary>The last finished roll: each die's number (in the order the dice were given) and their total.</summary>
+    DiceResult GetDiceResult(string dice);
 
 
 
@@ -200,6 +217,9 @@ public sealed class WheelSpin
     /// <summary>What its queue row says (null: the binding's name).</summary>
     public string? Label { get; init; }
 
+    /// <summary>Seconds the widget shows this spin (its new options) before it spins (0 to 60; null: the widget's Start Delay, which this becomes).</summary>
+    public double? StartDelay { get; init; }
+
     /// <summary>The wheel's options from now on, e.g. <c>["Pushups", new Choice("Squats", 3)]</c>.</summary>
     public IReadOnlyList<Choice>? Options { get; init; }
 
@@ -249,6 +269,8 @@ public sealed class PlinkoDrop
     public bool? BallsCollide { get; init; }
     /// <summary>Seconds between balls at least.</summary>
     public double? DropTempo { get; init; }
+    /// <summary>Seconds the board shows this drop's buckets before its first ball drops (0 to 60; null: the board's Start Delay, which this becomes).</summary>
+    public double? StartDelay { get; init; }
     /// <summary>How long the result shows.</summary>
     public double? ResultSeconds { get; init; }
     public PlinkoMode? Mode { get; init; }
@@ -258,7 +280,7 @@ public sealed class PlinkoDrop
     public double? WinVolume { get; init; }
     public string? OutputDevice { get; init; }
 
-    /// <summary>Runs when its turn comes and the first ball drops.</summary>
+    /// <summary>Runs when its turn comes: the board shows its buckets (its first ball drops after <see cref="StartDelay"/>).</summary>
     public Func<Task>? WhenStarts { get; init; }
 
     /// <summary>Gets each ball's bucket and its number (from 1) as it lands.</summary>
@@ -272,10 +294,97 @@ public sealed record PlinkoResult(RunOutcome Outcome, IReadOnlyList<string> Buck
 
 
 
+/// <summary>
+/// One die: how many sides (2 to <see cref="MaxSides"/>, each a real face of its shape: a coin, a prism, the usual
+/// d4-d20, d10-style dice up to d24, then rounder and rounder ones) and its colours (like #FF8800; empty: the widget's).
+/// A plain number works too, e.g. <c>[6, 6, 20]</c>.
+/// </summary>
+public sealed record Die(int Sides, string Color = "", string NumberColor = "")
+{
+    /// <summary>The most sides a die can have.</summary>
+    public const int MaxSides = 1000;
+
+    /// <summary>The most dice in one roll.</summary>
+    public const int MaxDice = 100;
+
+    public static implicit operator Die(int sides) => new(sides);
+
+    /// <summary>
+    /// Dice from notation like "4d6 2d20" or "d8, 3d10" (the count is 1 when left out), with the widget's colours.
+    /// Anything else, or too many dice or sides, throws a <see cref="StreamAssistException"/> saying what's wrong.
+    /// </summary>
+    public static IReadOnlyList<Die> Parse(string notation)
+    {
+        var dice = new List<Die>();
+        foreach (var part in notation.Split([' ', ',', '+'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var at = part.IndexOfAny(['d', 'D']);
+            var count = 1;
+            if (at < 0 || (at > 0 && !int.TryParse(part[..at], out count)) || !int.TryParse(part[(at + 1)..], out var sides))
+                throw new StreamAssistException($"'{part}' isn't dice like 2d6");
+            if (count < 1) throw new StreamAssistException($"'{part}' has no dice");
+            if (sides < 2 || sides > MaxSides) throw new StreamAssistException($"'{part}': dice have 2 to {MaxSides} sides");
+            if (dice.Count + count > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
+            for (var i = 0; i < count; i++) dice.Add(new Die(sides));
+        }
+        return dice.Count > 0 ? dice : throw new StreamAssistException("no dice given");
+    }
+}
+
+
+
+/// <summary>One roll. Everything is optional: null keeps the dice widget's own (set ones become its own).</summary>
+public sealed class DiceRoll
+{
+    /// <summary>What its queue row says (null: the binding's name).</summary>
+    public string? Label { get; init; }
+
+    /// <summary>Seconds the widget shows this roll before it throws the dice (0 to 60; null: the widget's Start Delay, which this becomes).</summary>
+    public double? StartDelay { get; init; }
+
+    /// <summary>The dice to roll, and the widget's from now on, e.g. <c>[6, 6, new Die(20, "#3366FF")]</c> or <c>Die.Parse("2d6 1d20")</c>.</summary>
+    public IReadOnlyList<Die>? Dice { get; init; }
+
+    /// <summary>How long they tumble before they settle (the speed: shorter is faster).</summary>
+    public double? RollSeconds { get; init; }
+    /// <summary>How long they stay once they've landed.</summary>
+    public double? ShowSeconds { get; init; }
+    /// <summary>Each die's size, in pixels on the board.</summary>
+    public double? DieSize { get; init; }
+    /// <summary>Like #E53935: the colour of dice without one of their own.</summary>
+    public string? Color { get; init; }
+    public string? NumberColor { get; init; }
+    /// <summary>The board they roll around, in pixels (set the OBS source to the same size).</summary>
+    public int? BoardWidth { get; init; }
+    public int? BoardHeight { get; init; }
+    /// <summary>Whether their total shows once they've landed (with more than one die).</summary>
+    public bool? ShowTotal { get; init; }
+    /// <summary>Inside Assets; "" for the built-in one. Hits are the dice bouncing off the table, the edges and each other.</summary>
+    public string? HitSound { get; init; }
+    public string? LandSound { get; init; }
+    /// <summary>0 to 1 (0: silent).</summary>
+    public double? HitVolume { get; init; }
+    public double? LandVolume { get; init; }
+    public string? OutputDevice { get; init; }
+
+    /// <summary>Runs when its turn comes and the dice are thrown.</summary>
+    public Func<Task>? WhenStarts { get; init; }
+}
+
+
+
+/// <summary>How a roll ended, each die's number (in the order the dice were given) and their total (empty and 0 unless it finished).</summary>
+public sealed record DiceResult(RunOutcome Outcome, IReadOnlyList<int> Rolls, int Total);
+
+
+
 /// <summary>One alert. Everything is optional: null keeps the alert widget's own (set ones become its own).</summary>
 public sealed class Alert
 {
     public string? Label { get; init; }
+
+    /// <summary>Seconds the widget shows this alert before it shows it (0 to 60; null: the widget's Start Delay, which this becomes).</summary>
+    public double? StartDelay { get; init; }
 
     /// <summary>The text under the picture (lines wrap; "" for none).</summary>
     public string? Text { get; init; }
@@ -322,6 +431,9 @@ public sealed class ClipPlay
 
     /// <summary>What its queue row says (null: the channel's name).</summary>
     public string? Label { get; init; }
+
+    /// <summary>Seconds the widget shows this clip before it plays it (0 to 60; null: the widget's Start Delay, which this becomes).</summary>
+    public double? StartDelay { get; init; }
 
     /// <summary>Clips longer than this aren't picked (0: any length).</summary>
     public double? MaxSeconds { get; init; }

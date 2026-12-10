@@ -72,14 +72,90 @@ internal static partial class EngineChecks
             Check("files: a broken file is never saved over, and reported once", File.ReadAllText(Path.Combine(dir, "keys.json")).Contains("oops") && reported.Count == 1);
             Check("files: back up & start fresh renames it and saving carries on", StreamAssist.Core.Persistence.JsonFileStore.TryBackUpAndStartFresh("keys")
                 && !StreamAssist.Core.Persistence.JsonFileStore.IsBroken("keys") && changed.SequenceEqual(new[] { "keys", "keys" })
-                && Directory.GetFiles(dir, "keys.broken-*.json").Single() is { } backup && File.ReadAllText(backup).Contains("oops")
+                && Directory.GetFiles(Path.Combine(dir, "Backups", "keys"), "*-broken.json").Single() is { } backup && File.ReadAllText(backup).Contains("oops")
                 && new Func<bool>(() => { StreamAssist.Core.Persistence.JsonFileStore.Save("keys", new Dictionary<string, int> { ["new"] = 2 }); return StreamAssist.Core.Persistence.JsonFileStore.Load<Dictionary<string, int>>("keys")["new"] == 2; })());
 
             File.WriteAllText(Path.Combine(dir, "small.json"), "not json");
             var small = StreamAssist.Core.Persistence.JsonFileStore.LoadOrReset<Dictionary<string, int>>("small");
             Check("files: a broken small settings file is backed up with a warning and reset", small.Count == 0 && !StreamAssist.Core.Persistence.JsonFileStore.IsBroken("small")
-                && reported.Last().StartsWith("warning - small.json can't be read, backed up as small.broken-") && Directory.GetFiles(dir, "small.broken-*.json").Length == 1
+                && reported.Last().StartsWith("warning - small.json can't be read, backed up as Backups") && Directory.GetFiles(Path.Combine(dir, "Backups", "small"), "*-broken.json").Length == 1
                 && !File.Exists(Path.Combine(dir, "small.json")));
+
+            // backups: a folder per file in Backups/; beyond the newest 10, one goes once it's a week old and has seen 10 opens
+            // (here the 10 opens were in 2021, so 2020's have); anything else in the folder never counted
+            Directory.CreateDirectory(Path.Combine(dir, "Backups"));
+            File.WriteAllText(Path.Combine(dir, "Backups", "opens.json"),
+                JsonSerializer.Serialize(Enumerable.Range(1, 10).Select(d => new DateTime(2021, 1, d)).ToList()));
+            var backups = StreamAssist.Core.Persistence.ConfigBackups.FolderOf("input.json");
+            File.WriteAllText(Path.Combine(dir, "input.json"), "{}");
+            Directory.CreateDirectory(backups);
+            for (var i = 0; i < 12; i++) File.WriteAllText(Path.Combine(backups, $"2020-01-{i + 1:00}-120000-old.json"), "");
+            File.WriteAllText(Path.Combine(backups, "notes.json"), "");
+            File.WriteAllText(Path.Combine(backups, "2019-01-01-120000.txt"), "");
+            var made = StreamAssist.Core.Persistence.ConfigBackups.TryBackUp("input.json", "test", move: false, out _);
+            var inputBackups = StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("input.json").Select(Path.GetFileName).ToList();
+            Check("files: a backup goes in Backups/<file>/ and only that file's newest 10 are kept", made != null
+                && made.StartsWith(Path.Combine("Backups", "input")) && made.EndsWith("-test.json")
+                && File.Exists(Path.Combine(dir, "input.json")) && inputBackups.Count == 10 && inputBackups[0] == Path.GetFileName(made)
+                && !inputBackups.Contains("2020-01-03-120000-old.json") && inputBackups.Contains("2020-01-04-120000-old.json")
+                && File.Exists(Path.Combine(backups, "notes.json")) && File.Exists(Path.Combine(backups, "2019-01-01-120000.txt")));
+            Directory.CreateDirectory(Path.Combine(dir, "Scripts", "Shared"));
+            File.WriteAllText(Path.Combine(dir, "Scripts", "Shared", "Laugh.cs"), "x");
+            Check("files: a script's backup keeps its folders", StreamAssist.Core.Persistence.ConfigBackups.TryBackUp(Path.Combine("Scripts", "Shared", "Laugh.cs"), "", move: false, out _) is { } scriptBackup
+                && scriptBackup.StartsWith(Path.Combine("Backups", "Scripts", "Shared", "Laugh") + Path.DirectorySeparatorChar) && scriptBackup.EndsWith(".cs")
+                && File.Exists(Path.Combine(dir, scriptBackup)));
+
+            // not expired yet: beyond the 10 but under a week old stays (up to 50 of a file); a gone file's old ones go
+            var young = StreamAssist.Core.Persistence.ConfigBackups.FolderOf("young.json");
+            Directory.CreateDirectory(young);
+            File.WriteAllText(Path.Combine(dir, "young.json"), "{}");
+            for (var i = 0; i < 55; i++) File.WriteAllText(Path.Combine(young, DateTime.Now.AddMinutes(-i - 1).ToString("yyyy-MM-dd-HHmmss") + ".json"), "");
+            var gone = StreamAssist.Core.Persistence.ConfigBackups.FolderOf("gone.json");
+            Directory.CreateDirectory(gone);
+            File.WriteAllText(Path.Combine(gone, "2020-02-01-120000-removed.json"), "");
+            File.WriteAllText(Path.Combine(gone, DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd-HHmmss") + "-removed.json"), "");
+            StreamAssist.Core.Persistence.ConfigBackups.PruneAll();
+            Check("files: under a week old they stay (at most 50 of a file); a gone file's old backups go, its new ones stay",
+                StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("young.json").Count == 50 && StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("gone.json").Count == 1
+                && StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("input.json").Count == 10);
+            File.WriteAllText(Path.Combine(dir, "Backups", "opens.json"), "[]");
+            File.WriteAllText(Path.Combine(gone, "2020-02-01-120000-removed.json"), "");
+            StreamAssist.Core.Persistence.ConfigBackups.PruneAll();
+            Check("files: without 10 opens since, even old backups stay", StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("gone.json").Count == 2);
+            StreamAssist.Core.Persistence.ConfigBackups.RecordOpen();
+            Check("files: opens are remembered", File.ReadAllText(Path.Combine(dir, "Backups", "opens.json")).Contains(DateTime.Now.Year.ToString()));
+            Directory.Delete(young, true);
+            File.Delete(Path.Combine(dir, "young.json"));
+
+            // opening / closing: only what changed since its newest backup, never auth.json or window.json
+            File.WriteAllText(Path.Combine(dir, "auth.json"), "{}");
+            File.WriteAllText(Path.Combine(dir, "window.json"), "{}");
+            File.WriteAllText(Path.Combine(dir, "data.db"), "data");
+            var failed = StreamAssist.Core.Persistence.ConfigBackups.BackUpChanged("opened", withData: false);
+            int Count(string file) => StreamAssist.Core.Persistence.ConfigBackups.BackupsOf(file).Count;
+            var sameInput = Count("input.json") == 10 && Count(Path.Combine("Scripts", "Shared", "Laugh.cs")) == 1;
+            File.WriteAllText(Path.Combine(dir, "input.json"), "{\"changed\": 1}");
+            StreamAssist.Core.Persistence.ConfigBackups.BackUpChanged("closed", withData: true);
+            Check("files: opening and closing back up only changed files (data.db when asked), never auth.json or window.json", failed.Count == 0 && sameInput
+                && StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("input.json")[0].EndsWith("-closed.json") && Count("data.db") == 1
+                && !Directory.Exists(StreamAssist.Core.Persistence.ConfigBackups.FolderOf("auth.json")) && !Directory.Exists(StreamAssist.Core.Persistence.ConfigBackups.FolderOf("window.json"))
+                && Count("fresh.json") == 1 && Count(Path.Combine("Scripts", "Shared", "Laugh.cs")) == 1);
+
+            // Load backup…: the file and its scripts as they were then, the current ones backed up first, never saved over after
+            File.WriteAllText(Path.Combine(dir, "restoreme.json"), "{\"script\": \"restorescr01\"}");
+            File.WriteAllText(Path.Combine(dir, "Scripts", "restorescr01.cs"), "v1");
+            StreamAssist.Core.Persistence.ConfigBackups.BackUpChanged("opened", withData: false);
+            var then = StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("restoreme.json")[0];
+            File.WriteAllText(Path.Combine(dir, "restoreme.json"), "{\"script\": \"restorescr01\", \"x\": 2}");
+            File.WriteAllText(Path.Combine(dir, "Scripts", "restorescr01.cs"), "v2");
+            var restored = StreamAssist.Core.Persistence.ConfigBackups.TryRestore("restoreme.json", then, out var restoreError);
+            StreamAssist.Core.Persistence.JsonFileStore.StopSaving("restoreme");
+            StreamAssist.Core.Persistence.JsonFileStore.Save("restoreme", new Dictionary<string, int> { ["memory"] = 1 });
+            var notOne = !StreamAssist.Core.Persistence.ConfigBackups.TryRestore("restoreme.json", Path.Combine(dir, "input.json"), out _);
+            Check("files: a restored backup puts back the file and its scripts as they were, backs up the current ones, isn't saved over", restored && restoreError == ""
+                && File.ReadAllText(Path.Combine(dir, "restoreme.json")) == "{\"script\": \"restorescr01\"}" && File.ReadAllText(Path.Combine(dir, "Scripts", "restorescr01.cs")) == "v1"
+                && StreamAssist.Core.Persistence.ConfigBackups.BackupsOf("restoreme.json").Any(b => File.ReadAllText(b).Contains("\"x\": 2"))
+                && StreamAssist.Core.Persistence.ConfigBackups.BackupsOf(Path.Combine("Scripts", "restorescr01.cs")).Any(b => File.ReadAllText(b) == "v2") && notOne);
 
             File.WriteAllText(Path.Combine(dir, "auth.json"), "{\"twitch\": {\"id\": \"keep me\"}, broken");
             Check("files: an unreadable auth.json isn't readable", !StreamAssist.Core.Persistence.CredentialStore.IsReadable);

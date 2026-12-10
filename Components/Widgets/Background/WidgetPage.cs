@@ -13,6 +13,8 @@ namespace StreamAssist.Components.Widgets.Background;
 // the app its shape once it has loaded. Alert: its image or video as wide as the page (or the share it's set to), its
 // text under it, centred and wrapping (the picture shrinks, keeping its shape, so the text always fits on the page), faded in and out by the clock from the moment the app said it starts (the app
 // starts its sound then too); a video plays muted (the app plays its sound) from then, put back in step if it drifts.
+// Dice: the board fitted to the page, each die where the app worked out it would be (its path, sampled, glided between)
+// and turned the same way, each face lit and numbered, then the total in front, all fading out at the end.
 // It only draws while something moves (a level changing, a spin, the winner fading, balls on the board, an alert) and
 // sits idle otherwise, also while its widget is off or hidden (it shows nothing).
 // If the app goes away it shows nothing and keeps trying to reconnect, so a restart needs nothing done in OBS
@@ -66,6 +68,7 @@ let winner = null;         // the winner showing: { slices, index, rotation, sta
 let frames = [];           // plinko: the last few ball updates { t, balls: Map(id -> [x, y, colour]), alpha, counts }
 let partyFrames = [];      // image party: the last few updates { t, items: Map(id -> [x, y]) }
 const partyItems = new Map(); // image party: id -> { el, key } (the element showing it, and what it was made for)
+let roll = null;           // dice: the roll running, as the app sent it, with started / frozen like a spin
 let alertShown = null;     // alert: the one showing { run, media, a (as the app last sent it), started }
 let socket = null;
 let last = performance.now();
@@ -76,7 +79,7 @@ let looping = false;       // a frame is coming
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws/${encodeURIComponent(name)}`);
   socket.onmessage = e => receive(JSON.parse(e.data));
-  socket.onclose = () => { state = null; spin = null; winner = null; frames = []; partyFrames = []; show(); setTimeout(connect, 2000); };
+  socket.onclose = () => { state = null; roll = null; spin = null; winner = null; frames = []; partyFrames = []; show(); setTimeout(connect, 2000); };
   window.onresize = kick;
 }
 
@@ -92,6 +95,8 @@ function receive(m) {
     } else if (m.kind === "Plinko") {
       frames = [];
       addFrame(m.frame);
+    } else if (m.kind === "Dice") {
+      roll = m.roll ? { ...m.roll, started: performance.now() - m.roll.elapsedMs, frozen: m.roll.paused ? m.roll.elapsedMs : null } : null;
     } else if (m.kind === "ImageParty") {
       partyFrames = [];
       addPartyFrame(m.frame);
@@ -137,7 +142,7 @@ function show() {
     if (src) clipFrame.src = src; else clipFrame.removeAttribute("src");
   }
   clipFrame.style.display = clip ? "block" : "none";
-  canvas.style.display = on && (state.kind === "Wheel" || state.kind === "Plinko") ? "block" : "none";
+  canvas.style.display = on && (state.kind === "Wheel" || state.kind === "Plinko" || state.kind === "Dice") ? "block" : "none";
   showParty(on && state.kind === "ImageParty" ? state : null);
   showAlert(on && state.kind === "Alert" ? state.alert : null);
   if (bounce) {
@@ -174,6 +179,8 @@ function frame(now) {
   } else if (on && state.kind === "Plinko") {
     drawPlinko(now);
     moving = frames.some(f => f.balls.size > 0 || f.result);
+  } else if (on && state.kind === "Dice") {
+    moving = drawDice(now);
   } else if (on && state.kind === "ImageParty") {
     drawParty(now);
     moving = partyItems.size > 0;
@@ -526,6 +533,124 @@ function drawWinner(s, cx, cy, r, alpha) {
   ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.fillText(text, cx, cy + fontSize * 0.04);
   ctx.restore();
+}
+
+// ---- dice (the same maths as DiceMotion / DiceWidget.Frame / DicePreview in the app) ----
+
+const apply = (m, v) => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+// a quaternion's turn as a matrix (path samples are near enough that interpolating them part by part and normalising
+// is smooth; the app keeps neighbouring samples on the same side)
+function quatMatrix(q) {
+  const n = Math.hypot(...q) || 1, [w, x, y, z] = q.map(v => v / n);
+  return [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+          2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+          2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+}
+const light = (() => { const l = [-0.35, -0.55, 0.76], n = Math.hypot(...l); return l.map(v => v / n); })();
+function shade(hex, k) {
+  const n = parseInt(hex.slice(1), 16), c = v => Math.max(0, Math.min(255, Math.round(v * k)));
+  return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`;
+}
+const dieText = (label, sides) => sides >= 9 && (label === 6 || label === 9) ? `${label}.` : `${label}`;
+const dieTextSize = text => { const n = text.replace(/\.$/, "").length; return n === 1 ? 1.25 : n === 2 ? 0.95 : 0.7; };
+
+// draws the roll where it is now; gives whether it still moves (false once it's faded out, or while paused)
+function drawDice(now) {
+  const ratio = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+    canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  }
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.globalAlpha = 1;
+  if (!roll) return false;
+
+  const t = roll.frozen ?? now - roll.started;
+  const end = roll.lengthMs + roll.showMs;
+  if (t > end) return false;
+  const [bw, bh] = roll.board;
+  const scale = Math.min(w / bw, h / bh);
+  ctx.translate((w - bw * scale) / 2, (h - bh * scale) / 2);
+  ctx.scale(scale, scale);
+  const landed = t >= roll.lengthMs;
+  ctx.globalAlpha = landed ? Math.max(0, Math.min(1, (end - t) / 400)) : 1;
+
+  // each die where it is: between its two path samples (x, y, height, then its turn as a quaternion w, x, y, z)
+  const dice = roll.dice.map(d => {
+    const count = d.path.length / 7;
+    const at = Math.max(0, Math.min(count - 1, t / roll.sampleMs));
+    const i = Math.min(Math.floor(at), Math.max(0, count - 2)), f = count < 2 ? 0 : at - i;
+    const p = k => count < 2 ? d.path[k] : d.path[i * 7 + k] + (d.path[(i + 1) * 7 + k] - d.path[i * 7 + k]) * f;
+    return { d, x: p(0), y: p(1), h: p(2), turn: quatMatrix([p(3), p(4), p(5), p(6)]) };
+  }).sort((a, b) => a.h - b.h);
+
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  for (const { x, y, h: up } of dice) {
+    const r = roll.dieSize / 2;
+    ctx.beginPath(); ctx.arc(x + up * r * 0.3, y + up * r * 0.5, r * 0.8, 0, Math.PI * 2); ctx.fill();
+  }
+
+  for (const { d, x, y, h: up, turn } of dice) {
+    const shape = roll.shapes[d.sides];
+    const r = roll.dieSize / 2 * (1 + 0.3 * up);
+    const at = shape.vertices.map(v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; }); // each corner once
+    const on = v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; };
+
+    // the faces towards the viewer, one path per shade (a many-sided die has hundreds: drawn one by one, they lag)
+    const shades = new Map(), labels = [];
+    for (const face of shape.faces) {
+      const n = apply(turn, face.normal);
+      if (n[2] <= 1e-3) continue;
+      const level = Math.round(32 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
+      if (!shades.has(level)) shades.set(level, new Path2D());
+      const path = shades.get(level);
+      face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) path.moveTo(px, py); else path.lineTo(px, py); });
+      path.closePath();
+      if (face.label > 0 && n[2] >= 0.3) labels.push(face);
+    }
+    ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.03); ctx.strokeStyle = shade(d.color, 0.45);
+    for (const [level, path] of shades) {
+      ctx.fillStyle = shade(d.color, 0.5 + 0.5 * level / 32);
+      ctx.fill(path); ctx.stroke(path);
+    }
+
+    // their numbers (foreshortened with them), unless too small to read
+    ctx.fillStyle = d.numberColor; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const face of labels) {
+      const text = dieText(face.label === d.shown ? d.result : face.label === d.result ? d.shown : face.label, d.sides);
+      const size = face.size * r * dieTextSize(text);
+      if (size < 6) continue;
+      const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
+      ctx.save();
+      ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
+      ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    }
+
+    // landed: its number big on it (a many-sided die's faces are small; a d4's number is underneath)
+    if (landed && d.big) {
+      ctx.font = `bold ${r * 0.75}px "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(`${d.result}`, x, y);
+      ctx.fillStyle = d.numberColor; ctx.fillText(`${d.result}`, x, y);
+    }
+  }
+
+  // the total, in the middle: a box like the wheel's winner
+  if (landed && roll.total != null) {
+    const size = bh * 0.07;
+    ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+    const text = `Total: ${roll.total}`, tw = ctx.measureText(text).width, pad = size * 0.5;
+    const boxW = tw + pad * 2, boxH = size * 1.7, top = bh / 2 - boxH / 2;
+    ctx.beginPath(); ctx.roundRect(bw / 2 - boxW / 2, top, boxW, boxH, boxH * 0.25);
+    ctx.fillStyle = "rgba(15,15,15,0.92)"; ctx.fill();
+    ctx.lineWidth = Math.max(2, size * 0.12); ctx.strokeStyle = "#ffffff"; ctx.stroke();
+    ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(text, bw / 2, top + boxH / 2 + size * 0.04);
+  }
+  return roll.frozen == null;
 }
 
 // black or white, whichever reads better on the colour

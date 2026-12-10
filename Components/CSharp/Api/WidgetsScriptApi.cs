@@ -58,6 +58,18 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
 
     public void SetPaused(string widget, bool paused) => UiThread.Run(() => FindQueue(widget).SetIsPaused(paused));
 
+
+
+    // a run's Start Delay becomes its widget's (null: as it is), before it's queued
+    private void SetStartDelay(string widget, double? seconds)
+    {
+        if (seconds is not { } delay) return;
+        UiThread.Run(() =>
+        {
+            if (!FindQueue(widget).TrySetStartSeconds(delay)) throw Logged("not queued");
+        });
+    }
+
     public bool IsPaused(string widget) => UiThread.Run<bool>(() => FindQueue(widget).IsPaused);
 
 
@@ -70,6 +82,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     {
         var changes = spin == null ? null : new WheelChanges(Options(spin.Options), spin.SpinSeconds, spin.WinnerSeconds,
             spin.TickSound, spin.WinSound, spin.TickVolume, spin.WinVolume, spin.OutputDevice);
+        SetStartDelay(wheel, spin?.StartDelay);
         var starts = spin?.WhenStarts == null ? null : Later($"wheel '{wheel.Trim()}' when starts", spin.WhenStarts);
         var (outcome, winner) = await Ended<string>(done => SpinWheel(wheel, changes, spin?.Label ?? DefaultLabel, starts, done));
         return new(outcome, winner);
@@ -120,6 +133,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
         drop ??= new PlinkoDrop();
         var changes = new PlinkoChanges(Options(drop.Buckets), drop.Rows, drop.Gravity, drop.Bounciness, drop.BallsCollide, drop.DropTempo,
             drop.ResultSeconds, drop.Mode is { } mode ? (PlinkoMode?)(PlinkoMode)(int)mode : null, drop.PinSound, drop.WinSound, drop.PinVolume, drop.WinVolume, drop.OutputDevice);
+        SetStartDelay(plinko, drop.StartDelay);
         var name = plinko.Trim();
         var starts = drop.WhenStarts == null ? null : Later($"plinko '{name}' when starts", drop.WhenStarts);
         var lands = drop.WhenEachLands == null ? null : Later($"plinko '{name}' when each lands", drop.WhenEachLands);
@@ -152,6 +166,46 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
 
 
 
+    // dice
+
+
+
+    public async Task<DiceResult> RollDiceAsync(string dice, DiceRoll? roll = null)
+    {
+        var changes = roll == null ? null : new DiceChanges(
+            roll.Dice?.Select(d => new DieData { Sides = d.Sides, Color = d.Color ?? "", NumberColor = d.NumberColor ?? "" }).ToList(),
+            roll.RollSeconds, roll.ShowSeconds, roll.DieSize, roll.Color, roll.NumberColor, roll.BoardWidth, roll.BoardHeight, roll.ShowTotal,
+            roll.HitSound, roll.LandSound, roll.HitVolume, roll.LandVolume, roll.OutputDevice);
+        SetStartDelay(dice, roll?.StartDelay);
+        var starts = roll?.WhenStarts == null ? null : Later($"dice '{dice.Trim()}' when starts", roll.WhenStarts);
+        var (outcome, rolls) = await Ended<IReadOnlyList<int>>(done => RollDice(dice, changes, roll?.Label ?? DefaultLabel, starts, done));
+        rolls ??= []; // ignored (the widget is off): none
+        return new(outcome, rolls, rolls.Sum());
+    }
+
+
+
+    // ended gets how it ended and each die's number (empty unless it finished; on the UI thread). Gives whether it was
+    // queued (false: the widget is off)
+    public bool RollDice(string dice, DiceChanges? changes, string label, Action? starts, Action<RunOutcome, IReadOnlyList<int>> ended) => UiThread.Run<bool>(() =>
+    {
+        DiceRun? run = null;
+        run = Find<DiceWidget>(dice, WidgetKind.Dice).TryQueueRoll(changes, label, out var error, starts,
+            outcome => ended(outcome, outcome == RunOutcome.Finished && run != null ? run.Rolls : []));
+        if (error != "") throw Error(error);
+        return run != null;
+    });
+
+
+
+    public DiceResult GetDiceResult(string dice) => UiThread.Run<DiceResult>(() =>
+    {
+        var found = Find<DiceWidget>(dice, WidgetKind.Dice);
+        return new(RunOutcome.Finished, found.LastRolls.ToList(), found.LastTotal);
+    });
+
+
+
     // alerts
 
 
@@ -160,6 +214,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     {
         var changes = show == null ? null : new AlertChanges(show.File, show.Text, show.Sound, show.Seconds, show.StretchToVideo,
             show.FadeInSeconds, show.FadeOutSeconds, show.MediaWidth, show.FontSize, show.TextColor, show.Volume, show.OutputDevice);
+        SetStartDelay(alert, show?.StartDelay);
         var starts = show?.WhenStarts == null ? null : Later($"alert '{alert.Trim()}' when starts", show.WhenStarts);
         var (outcome, _) = await Ended<bool>(done => UiThread.Run<bool>(() =>
         {
@@ -181,6 +236,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     public async Task<ClipResult> PlayClipAsync(string clipWidget, ClipPlay play)
     {
         var changes = new ClipChanges(play.MaxSeconds, play.Top);
+        SetStartDelay(clipWidget, play.StartDelay);
         var starts = play.WhenStarts;
         var whenStarts = starts == null ? null : Later<TwitchClip>($"clip '{clipWidget.Trim()}' when starts", starts);
 
@@ -363,7 +419,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     private static QueueWidget FindQueue(string name)
     {
         var found = Find<WidgetModel>(name, null);
-        return found as QueueWidget ?? throw Error($"widget '{found.Name}' has no queue (wheels, plinko, alerts and clips do)");
+        return found as QueueWidget ?? throw Error($"widget '{found.Name}' has no queue (wheels, plinko, dice, alerts and clips do)");
     }
 
 

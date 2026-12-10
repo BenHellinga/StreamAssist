@@ -572,6 +572,12 @@ internal static partial class EngineChecks
         for (var n = 5; n <= 104; n++) history.Add(Msg(n));
         Check("chat history: only the last 100 are kept, a dropped id is an error", history.Messages.Count == 100 && history.Messages[0]["messageId"] == "m5"
             && Step(StreamAssist.Components.Chatbot.Model.ChatHistoryStep.This, "m2") == "error");
+        history.MarkDeleted("m10");
+        history.MarkDeleted("m2"); // not kept any more: nothing to mark
+        history.Add(new Dictionary<string, string> { ["messageId"] = "x1", ["userLogin"] = "user20", ["user"] = "User20" });
+        history.MarkUserRemoved("@USER20");
+        Check("chat history: messages the app removed stay, marked (deleted ones, a timed out or banned user's)", history.IsDeleted("m10")
+            && !history.IsDeleted("m2") && history.IsDeleted("m20") && history.IsDeleted("x1") && !history.IsDeleted("m21") && history.Messages.Count == 100);
 
         var chat = Chatbot();
         var oldChat = StreamAssist.Shell.GlobalContext.ChatbotComponentModel;

@@ -6,9 +6,12 @@
              xmlns:ui="using:StreamAssist.Components.Blocks.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- Config [configs] [name box] ＋ －: a header row, so it's ControlHeight tall like the other headers -->
+    <!-- Config [configs] [name box] ＋ －, and Load backup… at the far right: a header row, so it's ControlHeight tall
+         like the other headers. Load backup… opens the tab's file's backups, newest first: one press arms one, a second
+         restores it and restarts the app -->
 
-    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" Height="{DynamicResource ControlHeight}">
+    <Grid ColumnDefinitions="Auto,*,Auto" Height="{DynamicResource ControlHeight}">
+    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
 
         <TextBlock Classes="Label" Text="Config" VerticalAlignment="Center"/>
 
@@ -27,5 +30,32 @@
                 VerticalAlignment="Center" IsVisible="{Binding HasConfig}" HorizontalContentAlignment="Center"/>
 
     </StackPanel>
+
+    <Button Grid.Column="2" Classes="Medium" Content="Load backup…" Command="{Binding LoadBackupPressedCommand}"
+            VerticalAlignment="Center" IsVisible="{Binding CanLoadBackup}">
+        <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedRight">
+                <StackPanel Spacing="{DynamicResource SmallVerticalGap}" MaxWidth="{DynamicResource ControlMaxWidth}">
+                    <TextBlock Classes="Description" Text="{Binding BackupsHint}" TextWrapping="Wrap"/>
+                    <TextBlock Classes="Description" Text="No backups yet" IsVisible="{Binding !Backups.Count}"/>
+                    <ItemsControl ItemsSource="{Binding Backups}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="ui:BackupItem">
+                                <Button Classes="Medium" Content="{Binding Text}" HorizontalAlignment="Stretch"
+                                        Command="{Binding $parent[ItemsControl].((ui:ConfigBarViewModel)DataContext).RestorePressedCommand}"
+                                        CommandParameter="{Binding}"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Flyout>
+        </Button.Flyout>
+    </Button>
+    </Grid>
 
 </UserControl>

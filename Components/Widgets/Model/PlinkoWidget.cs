@@ -152,7 +152,7 @@ public sealed class PlinkoRun(string label, int balls, PlinkoSetup setup) : Widg
 
 
 
-// a plinko board: a triangle of pins balls are dropped into, falling with gravity, bouncing off the pins, the walls and
+// a plinko board: a triangle of pins balls are dropped into (once its drop has shown its buckets for its Start Delay), falling with gravity, bouncing off the pins, the walls and
 // (if they collide) each other, into the buckets at the bottom, each as wide as its weight, so the board's shape decides
 // the odds. Drops are queued (its box's Add to Queue, a script, the Drop Plinko block), each on the board as it was set when
 // it was queued (a script's changes become the board's own). Balls drop in one at a time, at most one every Drop Tempo,
@@ -218,6 +218,7 @@ public sealed class PlinkoWidget : QueueWidget, IJsonOnDeserialized
     private int _toDrop; // the running drop's balls not dropped in yet
     private (double X, double Y)? _spawnAt; // where the next ball drops in, picked once, waiting for it to be clear
     private double _time; // simulated seconds (only moves while a drop runs)
+    private double _startedAt; // when the running drop started (its first ball waits for its Start Delay)
     private double _lastSpawn;
     private double _carry; // time not stepped yet
     private double? _settledAt; // when the last ball landed
@@ -549,6 +550,7 @@ public sealed class PlinkoWidget : QueueWidget, IJsonOnDeserialized
         _counts = new int[_board.Buckets.Count];
         _toDrop = run.Balls;
         _result = null;
+        _startedAt = _time;
         DropStarted?.Invoke();
     }
 
@@ -662,7 +664,7 @@ public sealed class PlinkoWidget : QueueWidget, IJsonOnDeserialized
     // again); it drops in there as soon as no ball is in the way, checked every step
     private void TrySpawn(PlinkoRun run)
     {
-        if (_toDrop == 0 || _time - _lastSpawn < _setup.DropTempo) return;
+        if (_toDrop == 0 || _time - _lastSpawn < _setup.DropTempo || _time - _startedAt < run.StartDelay) return;
 
         _spawnAt ??= ((_random.NextDouble() * 2 - 1) * PlinkoBoard.SpawnHalfWidth, PlinkoBoard.SpawnY + (_random.NextDouble() * 2 - 1) * PlinkoBoard.SpawnHalfHeight);
         var (x, y) = _spawnAt.Value;

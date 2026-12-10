@@ -1,3 +1,4 @@
+using StreamAssist.Components.Chatbot.Background;
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using StreamAssist.Components.Blocks.Model;
@@ -81,7 +82,7 @@ public partial class ChatbotComponentViewModel : ViewModelBase, IShownPage
         _editor = editor;
         _configs = configs;
         _createPage = createPage;
-        _configBar = new(configs);
+        _configBar = new(configs, ChatbotSaveManager.FileName); // Chat and Events share chatbot.json
         _selected = null;
         _shownConfig = configs.SelectedItem;
 

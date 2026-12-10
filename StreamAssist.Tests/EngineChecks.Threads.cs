@@ -35,7 +35,8 @@ internal static partial class EngineChecks
             return task.IsCompleted;
         }
 
-        var folder = Path.Combine(Path.GetTempPath(), "streamassist-threads-" + Guid.NewGuid().ToString("N"));
+        var config = Path.Combine(Path.GetTempPath(), "streamassist-threads-" + Guid.NewGuid().ToString("N")); // its own Config/: backups go in its Backups/
+        var folder = Path.Combine(config, "Scripts");
         var scripts = new ScriptManager(folder, watch: false);
         var beforeScripts = BindableModel.Scripts;
         var beforeData = GlobalContext.DataModel;
@@ -345,7 +346,7 @@ internal static partial class EngineChecks
             BindableModel.Scripts = beforeScripts;
             GlobalContext.DataModel = beforeData;
             scripts.Dispose();
-            try { Directory.Delete(folder, true); } catch (IOException) { }
+            try { Directory.Delete(config, true); } catch (IOException) { }
         }
     }
 }

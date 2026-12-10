@@ -296,11 +296,11 @@ public sealed class DockModel : IDisposable
 
 
 
-    // adds a console line, the oldest go past MaxLines (nothing is saved)
-    public void WriteLine(string message)
+    // adds a console line (the time in front unless timestamp is off), the oldest go past MaxLines (nothing is saved)
+    public void WriteLine(string message, bool timestamp = true)
     {
         if (_isDisabled) return;
-        Lines.Add($"[{DateTime.Now:HH:mm:ss}] {message}");
+        Lines.Add(timestamp ? $"[{DateTime.Now:HH:mm:ss}] {message}" : message);
         while (Lines.Count > MaxLines) Lines.RemoveAt(0);
     }
 

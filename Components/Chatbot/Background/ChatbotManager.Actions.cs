@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using StreamAssist.Components.Chatbot.Model;
 using StreamAssist.Components.OutputConsole.Model;
+using StreamAssist.Core.Utilities;
 
 namespace StreamAssist.Components.Chatbot.Background;
 
@@ -70,22 +71,36 @@ public partial class ChatbotManager
 
 
     // user is a login name (an @ in front is fine), the account doing it has to be a moderator
-    public Task<bool> TryTimeOutUserAsync(string user, int seconds, string reason, CancellationToken ct = default) =>
-        TryRunActionAsync($"time out '{user}'", async (account, channelId, token) =>
-            await TwitchApi.BanUserAsync(account, channelId, await FindUserIdAsync(account, user, token), seconds, reason, token), ct);
+    // (their messages are marked deleted in the chat history, as twitch removes them from chat)
+    public async Task<bool> TryTimeOutUserAsync(string user, int seconds, string reason, CancellationToken ct = default) =>
+        Removed(await TryRunActionAsync($"time out '{user}'", async (account, channelId, token) =>
+            await TwitchApi.BanUserAsync(account, channelId, await FindUserIdAsync(account, user, token), seconds, reason, token), ct), user);
 
 
 
-    public Task<bool> TryBanUserAsync(string user, string reason, CancellationToken ct = default) =>
-        TryRunActionAsync($"ban '{user}'", async (account, channelId, token) =>
-            await TwitchApi.BanUserAsync(account, channelId, await FindUserIdAsync(account, user, token), null, reason, token), ct);
+    public async Task<bool> TryBanUserAsync(string user, string reason, CancellationToken ct = default) =>
+        Removed(await TryRunActionAsync($"ban '{user}'", async (account, channelId, token) =>
+            await TwitchApi.BanUserAsync(account, channelId, await FindUserIdAsync(account, user, token), null, reason, token), ct), user);
 
 
 
-    // messageId is the chat message's id, e.g. the {messageId} parameter of a chat command
-    public Task<bool> TryDeleteChatMessageAsync(string messageId, CancellationToken ct = default) =>
-        TryRunActionAsync("delete chat message", (account, channelId, token) =>
+    // messageId is the chat message's id, e.g. the {messageId} parameter of a chat command (marked deleted in the chat history)
+    public async Task<bool> TryDeleteChatMessageAsync(string messageId, CancellationToken ct = default)
+    {
+        var ok = await TryRunActionAsync("delete chat message", (account, channelId, token) =>
             TwitchApi.DeleteChatMessageAsync(account, channelId, messageId, token), ct);
+        if (ok) UiThread.Post(() => _model.ChatHistory.MarkDeleted(messageId.Trim()));
+        return ok;
+    }
+
+
+
+    // a timeout or ban went through: the user's messages are marked deleted in the chat history
+    private bool Removed(bool ok, string user)
+    {
+        if (ok) UiThread.Post(() => _model.ChatHistory.MarkUserRemoved(user));
+        return ok;
+    }
 
 
 

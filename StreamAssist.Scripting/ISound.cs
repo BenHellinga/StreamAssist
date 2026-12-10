@@ -14,7 +14,8 @@ namespace StreamAssist.Scripting;
 public interface ISound
 {
     /// <summary>
-    /// Plays an .mp3 or .wav file inside Assets (e.g. "Sounds/airhorn.mp3"); a folder plays one of its sounds at random.
+    /// Plays an .mp3 or .wav file inside Assets (e.g. "Sounds/airhorn.mp3"); a folder plays one of its sounds at random,
+    /// each as likely as the weight its file name ends with in brackets ("laugh1 [200].wav"; none: 1, "[0]": never).
     /// <paramref name="waitUntilDone"/> waits until it has finished (or was stopped).
     /// </summary>
     Task PlayAsync(string file, double volume = 1, string? dock = null, string? device = null, bool waitUntilDone = false);

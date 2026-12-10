@@ -26,7 +26,8 @@ public partial class BrokenFileViewModel : ViewModelBase
     public string Reason => $"Where it went wrong: {JsonFileStore.BrokenReason(_fileName) ?? "unknown"}";
     public string Explanation =>
         "Nothing is saved to it, so nothing in it is lost. Either close the app, fix the file in Config/ and reopen the app, " +
-        "or back it up (it's renamed to " + _fileName + ".broken-<date>.json, nothing is deleted) and start this part empty.";
+        "or back it up (it's moved to Config/Backups/" + _fileName + "/ as <date>-broken.json, where each file's newest 10 backups are kept) " +
+        "and start this part empty.";
 
 
 

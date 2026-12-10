@@ -37,6 +37,16 @@ public partial class PlinkoBodyView : ViewBase
 
 
 
+public partial class DiceBodyView : ViewBase
+{
+    public DiceBodyView()
+    {
+        InitializeComponent();
+    }
+}
+
+
+
 public partial class ClipBodyView : ViewBase
 {
     public ClipBodyView()

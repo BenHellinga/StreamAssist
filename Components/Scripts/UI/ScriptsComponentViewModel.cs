@@ -1,3 +1,4 @@
+using StreamAssist.Components.Scripts.Background;
 using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -63,7 +64,7 @@ public partial class ScriptsComponentViewModel : ViewModelBase, IDroppable
     {
         _model = model;
         _editor = editor;
-        _configBar = new(_model.Configs);
+        _configBar = new(_model.Configs, ScriptsSaveManager.FileName);
         Rows = [];
 
         ScriptSelection.Set(null); // a fresh tab starts with nothing open

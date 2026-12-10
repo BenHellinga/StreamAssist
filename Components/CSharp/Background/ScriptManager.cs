@@ -75,7 +75,10 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
     public string Folder => _folder;
     public string SharedFolder => Path.Combine(_folder, "Shared");
-    public string RemovedFolder => Path.Combine(_folder, "Removed");
+    // where a script's backups are (Config/Backups/Scripts/<id>/): the folder holding Scripts/ is Config/
+    private string Root => Path.GetDirectoryName(Path.GetFullPath(_folder))!;
+    private string RelativePathOf(string id) => Path.Combine(Path.GetFileName(Path.GetFullPath(_folder)), id + ".cs");
+    public string BackupFolderOf(string id) => Core.Persistence.ConfigBackups.FolderOf(RelativePathOf(id), Root);
     public string GeneratedFolder => Path.Combine(_folder, "Generated");
 
 
@@ -149,7 +152,7 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
     {
         string id;
         do id = BindableModel.NewScriptId();
-        while (File.Exists(PathOf(id)) || File.Exists(Path.Combine(RemovedFolder, id + ".cs")));
+        while (File.Exists(PathOf(id)) || Directory.Exists(BackupFolderOf(id))); // a deleted script's id stays its own while it has backups
         return id;
     }
 
@@ -205,7 +208,7 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
     public void CopyScript(string fromId, string toId)
     {
         var from = PathOf(fromId);
-        if (!File.Exists(from)) from = Path.Combine(RemovedFolder, fromId + ".cs");
+        if (!File.Exists(from)) from = Core.Persistence.ConfigBackups.BackupsOf(RelativePathOf(fromId), Root).FirstOrDefault() ?? from; // deleted since: its last backup
         if (!File.Exists(from)) return; // nothing to copy, the copy starts from the template when it's opened
 
         try
@@ -425,8 +428,9 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
 
 
-    // moves every script no binding has into Removed (at startup, once everything is loaded; never after a file
-    // couldn't be read, since its bindings' scripts would look unused)
+    // every script no binding has is backed up one last time (if it changed since its newest backup) and deleted: its
+    // backups are how it comes back (a paste of its binding, a restored config). At startup, once everything is loaded;
+    // never after a file couldn't be read, since its bindings' scripts would look unused
     public void SweepUnused(IReadOnlyCollection<string> usedIds)
     {
         var used = new HashSet<string>(usedIds, StringComparer.OrdinalIgnoreCase);
@@ -435,17 +439,19 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
             var id = Path.GetFileNameWithoutExtension(file);
             if (used.Contains(id)) continue;
 
+            if (!Core.Persistence.ConfigBackups.TryBackUpIfChanged(RelativePathOf(id), "removed", out var error, Root))
+            {
+                AppLog.WriteWarning($"can't back up unused script {id}, keeping it ({error})");
+                continue;
+            }
             try
             {
-                Directory.CreateDirectory(RemovedFolder);
-                var target = Path.Combine(RemovedFolder, Path.GetFileName(file));
-                if (File.Exists(target)) File.Delete(target);
-                File.Move(file, target);
+                File.Delete(file);
                 lock (_lock) _compiles.Remove(id);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                AppLog.WriteWarning($"can't move unused script {id} to Removed ({ex.Message})");
+                AppLog.WriteWarning($"can't delete unused script {id} ({ex.Message})");
             }
         }
 

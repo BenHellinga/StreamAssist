@@ -11,7 +11,7 @@ namespace StreamAssist.Core.Persistence;
 
 // loads and saves one JSON file per feature in Config/ (keyboard.json, chatbot.json, ...).
 // A file that can't be read is never overwritten: Load gives defaults and marks it broken, Save then skips it, and its
-// tab says so (Back up & start fresh renames it so saving can carry on). LoadOrReset is for small settings files that
+// tab says so (Back up & start fresh moves it into Config/Backups so saving can carry on). LoadOrReset is for small settings files that
 // aren't worth a locked tab: a broken one is backed up and replaced with defaults. Saves write a temporary file and swap
 // it in, so a crash mid-save can't leave a half-written file
 public static class JsonFileStore
@@ -23,6 +23,7 @@ public static class JsonFileStore
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly Dictionary<string, string> Broken = []; // file name → why it can't be read
     private static readonly object BrokenLock = new();
+    private static readonly HashSet<string> Restored = []; // files a backup was put back over: not saved again before the restart (under BrokenLock)
 
 
 
@@ -81,7 +82,7 @@ public static class JsonFileStore
 
 
 
-    // for small settings files: one that can't be read is backed up (name.broken-<time>.json) and replaced with defaults
+    // for small settings files: one that can't be read is backed up (Backups/name/<time>-broken.json) and replaced with defaults
     public static T LoadOrReset<T>(string name) where T : class, new()
     {
         var (data, error) = Read<T>(name);
@@ -100,6 +101,7 @@ public static class JsonFileStore
     public static void Save<T>(string name, T data)
     {
         if (IsBroken(name)) return;
+        lock (BrokenLock) if (Restored.Contains(name)) return;
 
         var path = PathOf(name);
         var temp = path + ".tmp";
@@ -140,6 +142,14 @@ public static class JsonFileStore
 
 
 
+    // a backup was put back over the file and the app is restarting: what's in memory now is never saved over it
+    public static void StopSaving(string name)
+    {
+        lock (BrokenLock) Restored.Add(name);
+    }
+
+
+
     public static bool IsBroken(string name)
     {
         lock (BrokenLock) return Broken.ContainsKey(name);
@@ -155,7 +165,7 @@ public static class JsonFileStore
 
 
 
-    // renames a broken file out of the way (name.broken-<time>.json) so saving carries on from what's in memory now
+    // moves a broken file out of the way (Backups/name/<time>-broken.json) so saving carries on from what's in memory now
     // (the defaults it started with, plus anything changed since). Doing it for a file that isn't broken does nothing
     public static bool TryBackUpAndStartFresh(string name)
     {
@@ -202,22 +212,8 @@ public static class JsonFileStore
 
 
 
-    // the backup's file name, null if it couldn't be renamed
-    private static string? TryBackUp(string name, out string? error)
-    {
-        var backup = $"{name}.broken-{DateTime.Now:yyyy-MM-dd-HHmmss}.json";
-        try
-        {
-            File.Move(PathOf(name), Path.Combine(RootDir, backup));
-            error = null;
-            return backup;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            error = ex.Message;
-            return null;
-        }
-    }
+    // the backup's path in Config/ (Backups/name/<time>-broken.json), null if it couldn't be moved there
+    private static string? TryBackUp(string name, out string? error) => ConfigBackups.TryBackUp($"{name}.json", "broken", move: true, out error);
 
 
 

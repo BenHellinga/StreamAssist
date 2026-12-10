@@ -16,11 +16,14 @@ public interface IDashboard
 
 
 
-    /// <summary>Writes a line in a console dock (not the app console).</summary>
-    void WriteToDock(string dock, string message);
+    /// <summary>Writes a line in a console dock (not the app console), with the time in front unless <paramref name="timestamp"/> is false.</summary>
+    void WriteToDock(string dock, string message, bool timestamp = true);
 
     /// <summary>Empties a console dock.</summary>
     void ClearDock(string dock);
+
+    /// <summary>Whether the dashboard config in use has a dock with this name (any kind; built-in ones too).</summary>
+    bool HasDock(string dock);
 
 
 

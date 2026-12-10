@@ -124,6 +124,12 @@ public sealed class DashboardComponentModel : IDisposable
 
     // a dock by name, which must be of this kind: a built-in one, or one of the config in use (the error is for the
     // block to log, it starts it with its own name)
+    // whether there's a dock by that name (any kind): a built-in one, or the config in use's own
+    public bool HasDock(string name) =>
+        !DockModel.IsNoDock(name) && (_builtIn.Any(d => string.Equals(d.Name, name.Trim(), StringComparison.OrdinalIgnoreCase)) || Config?.FindDock(name) != null);
+
+
+
     public bool TryFindDock(string name, DockKind kind, out DockModel dock, out string error)
     {
         dock = null!;
@@ -182,7 +188,9 @@ public sealed class DashboardComponentModel : IDisposable
 
 
     // a console dock of the config in use, by name (Dock Message)
-    public bool TryWriteToDock(string name, string message, out string error)
+    public bool TryWriteToDock(string name, string message, out string error) => TryWriteToDock(name, message, true, out error);
+
+    public bool TryWriteToDock(string name, string message, bool timestamp, out string error)
     {
         if (!TryFindDock(name, DockKind.Console, out var dock, out error)) return false;
         if (dock == AppConsoleDock)
@@ -191,7 +199,7 @@ public sealed class DashboardComponentModel : IDisposable
             return false;
         }
 
-        dock.WriteLine(message);
+        dock.WriteLine(message, timestamp);
         return true;
     }
 

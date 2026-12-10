@@ -292,6 +292,22 @@ internal static partial class EngineChecks
         for (var i = 0; i < 60 * 50 && ghost.IsDropping; i++) ghost.Step(0.02);
         Check("plinko: balls that don't collide all land too", landedCount == 15);
 
+        var delayed = new PlinkoWidget();
+        delayed.TryAddBucket("Old");
+        delayed.TrySetStartSeconds(0.5);
+        var delayedRun = delayed.TryQueueDrop(1, new PlinkoChanges(Buckets: [new() { Text = "Ann" }, new() { Text = "Bob" }]), "", out _)!;
+        for (var i = 0; i < 20; i++) delayed.Step(0.02);
+        var waitsShowingNew = delayed.Frame().Balls.Count == 0 && delayed.Board.Buckets.Select(b => b.Text).SequenceEqual(["Ann", "Bob"])
+            && delayedRun.StartDelay == 0.5 && delayedRun.Elapsed < TimeSpan.Zero;
+        for (var i = 0; i < 10; i++) delayed.Step(0.02);
+        Check("plinko: a drop shows its buckets for its start delay before its first ball", waitsShowingNew && delayed.Frame().Balls.Count == 1);
+        delayed.Dispose();
+
+        var wheelDelay = new WheelWidget();
+        var setDelays = wheelDelay.TrySetStartSeconds(2) && !wheelDelay.TrySetStartSeconds(61) && wheelDelay.StartSeconds == 2;
+        var reloadedDelay = (QueueWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(wheelDelay))!;
+        Check("queues: every kind has a start delay (0 to 60 s, saved)", setDelays && reloadedDelay.StartSeconds == 2);
+
         plinko.TrySetRows(8);
         var reloaded = (PlinkoWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(plinko))!;
         Check("plinko: saved and loaded, its board built from them", reloaded.Rows == 8 && reloaded.MaxBalls == 5 && reloaded.DropTempo == 1
@@ -301,6 +317,113 @@ internal static partial class EngineChecks
         Check("plinko: buckets reorder", plinko.Buckets.Select(b => b.Text).SequenceEqual(["Mid", "Big", "Small"]) && plinko.Board.Buckets[0].Text == "Mid");
 
         foreach (var widget in new WidgetModel[] { plinko, empty, ghost, reloaded }) widget.Dispose();
+    }
+
+
+
+    // ---- dice: every shape a real solid numbered 1 to N, landing face up, the throw staying on the board, a queue, saving ----
+    private static void DiceModels()
+    {
+        bool Near(double a, double b) => Math.Abs(a - b) < 1e-6;
+        bool NearV(V3 a, V3 b) => (a - b).Length < 1e-6;
+
+        var badShapes = new List<int>();
+        foreach (var sides in new[] { 2, 3, 4, 5, 6, 7, 8, 10, 12, 13, 14, 16, 20, 24, 25, 30, 60, 100, 1000 })
+        {
+            var shape = DieShape.For(sides);
+            var numbered = shape.Faces.Where(f => f.Label > 0).Select(f => f.Label).Order().ToList();
+            var ok = numbered.SequenceEqual(Enumerable.Range(1, sides))
+                && Near(shape.Vertices.Max(v => v.Length), 1) && shape.Vertices.All(v => v.Length <= 1 + 1e-9)
+                && shape.Faces.All(f => f.Corners.Length >= 3 && f.Center.Dot(f.Normal) > 0 && Near(f.Normal.Length, 1) && Near(f.Up.Length, 1)
+                    && Math.Abs(f.Up.Dot(f.Normal)) < 1e-6 && f.Size > 0
+                    && f.Corners.All(c => Math.Abs((shape.Vertices[c] - f.Center).Dot(f.Normal)) < 1e-6)  // flat
+                    && shape.Vertices.All(v => (v - f.Center).Dot(f.Normal) < 1e-6));                    // nothing sticks out past it: convex
+            if (!ok) badShapes.Add(sides);
+        }
+        Check($"dice: every shape is a convex solid with its faces numbered 1 to N once each (bad: {string.Join(", ", badShapes)})", badShapes.Count == 0);
+
+        var six = DieShape.For(6);
+        Check("dice: a d6 is a cube (8 corners, square faces), opposite faces add up to 7", six.Vertices.Count == 8 && six.Faces.All(f => f.Corners.Length == 4)
+            && six.Faces.All(f => f.Label + six.Faces.First(o => o.Normal.Dot(f.Normal) < -0.99).Label == 7));
+        Check("dice: d4, d8, d12, d20 are the usual solids, a d10 is a kite trapezohedron", DieShape.For(4).Vertices.Count == 4 && DieShape.For(8).Vertices.Count == 6
+            && DieShape.For(12).Vertices.Count == 20 && DieShape.For(20).Vertices.Count == 12 && DieShape.For(10).Faces.All(f => f.Corners.Length == 4));
+
+        var resting = true;
+        foreach (var sides in new[] { 2, 4, 6, 10, 20, 37, 100 })
+        {
+            var shape = DieShape.For(sides);
+            foreach (var label in new[] { 1, sides / 2, sides })
+            {
+                var face = shape.FaceOf(Math.Max(1, label));
+                var turn = DieShape.Resting(face, 0.3);
+                var top = shape.Faces.MaxBy(f => turn.Apply(f.Normal).Z)!;
+                resting &= NearV(turn.Apply(face.Normal), new V3(0, 0, 1)) && NearV(turn.Apply(face.Up), new V3(Math.Sin(0.3), -Math.Cos(0.3), 0))
+                    && top == face && Near(turn.Apply(new V3(1, 0, 0)).Length, 1) && Near(turn.Apply(new V3(0, 1, 0)).Dot(turn.Apply(new V3(0, 0, 1))), 0);
+            }
+        }
+        Check("dice: resting turns a face towards the viewer, its number upright (tilted), and it's the one on top", resting);
+
+        var thrown = Enumerable.Range(0, 12).Select(i => (Sides: new[] { 4, 6, 8, 10, 12, 20 }[i % 6], Color: "", NumberColor: "")).ToList();
+        var motion = DiceMotion.Simulate(thrown, 3, 1280, 720, 120, new Random(7));
+        var times = Enumerable.Range(0, 121).Select(k => k * 0.025).ToList();
+        bool OnBoard((double X, double Y, double H) p) => p.X >= 0 && p.X <= 1280 && p.Y >= 0 && p.Y <= 720;
+        bool StaysOn(int i) => times.SkipWhile(t => !(OnBoard(motion.PositionAt(i, t)) && motion.PositionAt(i, t) is { X: > 60 and < 1220, Y: > 60 and < 660 }))
+            .All(t => OnBoard(motion.PositionAt(i, t)));
+        Check("dice: thrown in from outside an edge, they bounce, stay on the board once on it, and stop (on the table, or a die)",
+            Enumerable.Range(0, thrown.Count).All(i => !OnBoard(motion.PositionAt(i, 0)) && StaysOn(i) && motion.PositionAt(i, 2.95) == motion.PositionAt(i, 3)
+                && motion.PositionAt(i, 3).H < 0.6)
+            && Enumerable.Range(0, thrown.Count).Count(i => motion.PositionAt(i, 3).H < 0.01) >= thrown.Count / 2
+            && Enumerable.Range(0, thrown.Count).Any(i => times.Any(t => motion.PositionAt(i, t).H > 0.2)));
+        bool LandsOnResult(DieRoll d, Mat3 turn) => d.LabelOf(d.Shown) == d.Result && d.Shape.Faces.Count(f => d.LabelOf(f.Label) == d.Result) == 1
+            && turn.Apply(d.Shape.FaceOf(d.Shown).Normal).Z is var z && (d.ShowBig ? z < -0.97 : z > 0.97);
+        Check("dice: each lands flat on the face showing its number (a d4 on it, its number big), hits sorted inside the roll",
+            motion.Dice.Select((d, i) => d.Result >= 1 && d.Result <= thrown[i].Sides && LandsOnResult(d, motion.OrientationAt(i, 3)) && d.ShowBig == (d.Shape.Sides == 4)).All(b => b)
+            && motion.Hits.Count > 0 && motion.Hits.SequenceEqual(motion.Hits.Order()) && motion.Hits.All(h => h >= TimeSpan.Zero && h <= TimeSpan.FromSeconds(3))
+            && motion.Total == motion.Dice.Sum(d => d.Result));
+        var edges = new HashSet<string>();
+        var throws = new Random(5);
+        for (var i = 0; i < 40; i++)
+        {
+            var start = DiceMotion.Simulate([(6, "", "")], 1, 1280, 720, 120, throws).PositionAt(0, 0);
+            edges.Add(start.X < 0 ? "left" : start.X > 1280 ? "right" : start.Y < 0 ? "top" : "bottom");
+        }
+        Check("dice: thrown from every edge", edges.Count == 4);
+        var seen = new HashSet<int>();
+        var random = new Random(3);
+        for (var i = 0; i < 300; i++) seen.Add(DiceMotion.Simulate([(6, "", "")], 0.5, 400, 400, 80, random).Dice[0].Result);
+        Check("dice: every face comes up", seen.SetEquals(Enumerable.Range(1, 6)));
+
+        var parsed = Die.Parse("4d6 5d20, d8+2d100");
+        string ParseError(string text) { try { Die.Parse(text); return ""; } catch (StreamAssistException ex) { return ex.Message; } }
+        Check("dice: notation parses (counts, sides, d alone is one), bad notation says why", parsed.Count == 12 && parsed.Count(d => d.Sides == 6) == 4
+            && parsed.Count(d => d.Sides == 20) == 5 && parsed[9].Sides == 8 && parsed[11].Sides == 100
+            && ParseError("2x6") != "" && ParseError("0d6").Contains("no dice") && ParseError("2d1").Contains("sides") && ParseError("101d6").Contains("more than")
+            && ParseError("") == "no dice given");
+
+        var dice = new DiceWidget();
+        Check("dice: a new one rolls two d6, shown as notation", dice.DiceText == "2d6" && dice.Frame().Dice.Count == 2 && dice.Frame().Dice.All(p => p.Result == 6));
+        Check("dice: bad settings are refused, all or nothing", DiceWidget.Check(new DiceChanges(Dice: [new() { Sides = 1001 }])).Contains("sides")
+            && DiceWidget.Check(new DiceChanges(Color: "red")) != "" && DiceWidget.Check(new DiceChanges(RollSeconds: 0.1)) != ""
+            && dice.TryQueueRoll(new DiceChanges(Dice: [new() { Sides = 8 }], RollSeconds: 0.1), "Bad", out var badError) == null && badError != "" && dice.DiceText == "2d6");
+
+        RunOutcome? ended = null;
+        var run = dice.TryQueueRoll(new DiceChanges(Dice: [new() { Sides = 6 }, new() { Sides = 6, Color = "#00f" }, new() { Sides = 20 }], RollSeconds: 2, ShowSeconds: 1),
+            "Test", out _, whenEnds: o => ended = o);
+        Check("dice: a roll starts at once, its dice become the widget's, its numbers wait until it lands", run != null && dice.Rolling == run && run.Motion != null
+            && dice.DiceText == "2d6 1d20" && dice.Dice[1].Color == "#0000FF" && run.Rolls.Count == 0 && run.Total == 0 && !dice.Frame().Landed);
+        dice.Land(run!);
+        var frame = dice.Frame();
+        Check("dice: landed, its numbers and total are kept and drawn", run!.Rolls.Count == 3 && dice.LastRolls.SequenceEqual(run.Rolls) && dice.LastTotal == run.Total
+            && run.Rolls[2] is >= 1 and <= 20 && frame.Landed && frame.Total == run.Total && frame.Dice.Select(p => p.Result).Order().SequenceEqual(run.Rolls.Order()));
+        dice.Finish(run);
+        Check("dice: then it's finished", ended == RunOutcome.Finished && !dice.IsRunning && !dice.Frame().Landed);
+
+        dice.TryApply(new DiceChanges(DieSize: 80, Color: "#123456", BoardWidth: 800, ShowTotal: false, HitSound: "Sounds/hit.wav"));
+        var copy = JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(dice)) as DiceWidget;
+        var broken = JsonSerializer.Deserialize<WidgetModel>("""{"kind":"Dice","id":"x","name":"D","dice":[{"sides":1}],"rollSeconds":99,"color":"blue"}""") as DiceWidget;
+        Check("dice: saved and loaded with its settings and each die's colour; bad values load as the defaults", copy is { DiceText: "2d6 1d20", DieSize: 80, Color: "#123456",
+            BoardWidth: 800, ShowTotal: false, HitSound: "Sounds/hit.wav" } && copy.Dice[1].Color == "#0000FF" && copy.Dice[0].Color == ""
+            && broken is { DiceText: "2d6", RollSeconds: 3, Color: DiceWidget.DefaultColor });
     }
 
 
@@ -666,6 +789,8 @@ internal static partial class EngineChecks
         config.TryAddWidget(WidgetKind.Plinko, 2, out var foundPlinko);
         config.TryAddWidget(WidgetKind.ImageParty, 3, out var foundParty);
         config.TryAddWidget(WidgetKind.MicBounce, 4, out _);
+        config.TryAddWidget(WidgetKind.Dice, 5, out var foundDice);
+        var dice = (DiceWidget)foundDice;
         var (wheel, alert, plinko, party) = ((WheelWidget)foundWheel, (AlertWidget)foundAlert, (PlinkoWidget)foundPlinko, (ImagePartyWidget)foundParty);
         StreamAssist.Shell.GlobalContext.WidgetsComponentModel = widgets;
         var api = new WidgetsScriptApi(new TriggerContext(TriggerPhase.Once, default));
@@ -713,6 +838,22 @@ internal static partial class EngineChecks
         Check("widgets api: a drop is a task finished with every bucket and the result, When Each Lands gets each ball", dropped.Outcome == RunOutcome.Finished
             && dropped.Buckets.Count == 4 && dropped.Buckets.All(b => b is "10" or "100") && dropped.Result == plinko.LastResult && landings.Count == 4
             && plinko.Buckets.Select(b => b.Text).SequenceEqual(["10", "100"]));
+
+        var rolled = api.RollDiceAsync("Dice", new DiceRoll { Dice = [.. Die.Parse("4d6"), new Die(20, "#3366FF")], RollSeconds = 1, Label = "!dice" });
+        var rollQueued = dice.Rolling is { Label: "!dice" } && dice.DiceText == "4d6 1d20" && dice.Dice[4].Color == "#3366FF" && !rolled.IsCompleted;
+        dice.Land(dice.Rolling!);
+        dice.Finish(dice.Rolling!);
+        var rollResult = await rolled.WaitAsync(TimeSpan.FromSeconds(5));
+        var badRoll = false;
+        try { await api.RollDiceAsync("Dice", new DiceRoll { Dice = [1001] }); }
+        catch (StreamAssistException ex) { badRoll = ex.Message.Contains("sides"); }
+        dice.SetIsDisabled(true);
+        var ignoredRoll = await api.RollDiceAsync("Dice");
+        dice.SetIsDisabled(false);
+        Check("widgets api: a roll is a task finished with each die's number and the total; bad dice are an error, a widget that's off ignores it",
+            rollQueued && rollResult.Outcome == RunOutcome.Finished && rollResult.Rolls.Count == 5 && rollResult.Rolls.Take(4).All(n => n is >= 1 and <= 6)
+            && rollResult.Total == rollResult.Rolls.Sum() && api.GetDiceResult("Dice").Total == rollResult.Total && badRoll
+            && ignoredRoll is { Outcome: RunOutcome.Ignored, Rolls.Count: 0, Total: 0 });
 
         // (copies each with their own look and time are the model's checks: here no file is put in Assets/)
         var looks = 0;

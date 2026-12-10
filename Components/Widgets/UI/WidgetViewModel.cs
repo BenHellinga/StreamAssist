@@ -61,6 +61,7 @@ public partial class WidgetViewModel : ViewModelBase, IEditButtons, ICommitOnLea
             WheelWidget wheel => new WheelBodyViewModel(wheel),
             MicBounceWidget bounce => new MicBounceBodyViewModel(bounce, inputs),
             PlinkoWidget plinko => new PlinkoBodyViewModel(plinko),
+            DiceWidget dice => new DiceBodyViewModel(dice),
             ClipWidget clip => new ClipBodyViewModel(clip),
             ImagePartyWidget party => new ImagePartyBodyViewModel(party),
             AlertWidget alert => new AlertBodyViewModel(alert),

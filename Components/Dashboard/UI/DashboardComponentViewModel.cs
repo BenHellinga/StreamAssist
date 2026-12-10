@@ -1,3 +1,4 @@
+using StreamAssist.Components.Dashboard.Background;
 using System.Linq;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -65,7 +66,7 @@ public partial class DashboardComponentViewModel : ViewModelBase
         _model = model;
         _layout = layout;
         _editor = editor;
-        _configBar = new(model.Configs);
+        _configBar = new(model.Configs, DashboardSaveManager.FileName);
         _dockPalette = new(model);
         _dockListWidth = new(_layout.GetPanelSize(WindowLayoutModel.SideListPanel, 250));
         _config = null;

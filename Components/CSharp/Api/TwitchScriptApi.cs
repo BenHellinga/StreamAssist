@@ -35,6 +35,10 @@ public sealed class TwitchScriptApi(TriggerContext context) : ScriptApiPart(cont
 
     public bool IsBotConnected => UiThread.Run<bool>(() => GlobalContext.ChatbotManager?.BotConnection == ConnectionStatus.Connected);
 
+    public string StreamerLogin => UiThread.Run<string>(() => GlobalContext.ChatbotManager?.StreamerLogin ?? "");
+
+    public string BotLogin => UiThread.Run<string>(() => GlobalContext.ChatbotManager?.BotLogin ?? "");
+
 
 
     // chat
@@ -73,7 +77,11 @@ public sealed class TwitchScriptApi(TriggerContext context) : ScriptApiPart(cont
 
 
 
-    public IReadOnlyList<ChatMessage> RecentMessages => UiThread.Run<IReadOnlyList<ChatMessage>>(() => GlobalContext.ChatbotComponentModel?.ChatHistory.Messages.Select(m => new ChatMessage(m)).ToList() ?? []);
+    public IReadOnlyList<ChatMessage> RecentMessages => UiThread.Run<IReadOnlyList<ChatMessage>>(() =>
+    {
+        if (GlobalContext.ChatbotComponentModel?.ChatHistory is not { } history) return [];
+        return history.Messages.Select(m => new ChatMessage(m) { IsDeleted = history.IsDeleted(m.TryGetValue("messageId", out var id) ? id : "") }).ToList();
+    });
 
 
 

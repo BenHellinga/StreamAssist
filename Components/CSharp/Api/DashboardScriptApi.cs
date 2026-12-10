@@ -23,9 +23,9 @@ public sealed class DashboardScriptApi(TriggerContext context) : ScriptApiPart(c
 
 
 
-    public void WriteToDock(string dock, string message) => UiThread.Run(() =>
+    public void WriteToDock(string dock, string message, bool timestamp = true) => UiThread.Run(() =>
     {
-        if (!Dashboard.TryWriteToDock(dock, message, out var error)) throw Error(error);
+        if (!Dashboard.TryWriteToDock(dock, message, timestamp, out var error)) throw Error(error);
     });
 
 
@@ -34,6 +34,10 @@ public sealed class DashboardScriptApi(TriggerContext context) : ScriptApiPart(c
     {
         if (!Dashboard.TryClearDock(dock, out var error)) throw Error(error);
     });
+
+
+
+    public bool HasDock(string dock) => UiThread.Run<bool>(() => Dashboard.HasDock(dock));
 
 
 

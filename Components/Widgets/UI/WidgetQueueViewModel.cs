@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -13,9 +14,10 @@ namespace StreamAssist.Components.Widgets.UI;
 // a queue widget's Queue heading in its box (wheel spins, plinko drops, alerts, clips): pause (play while paused), next
 // (skips the running one) and stop (clears the queue), like a timer dock's, then Add to Queue (a run with the box's
 // settings, labelled Manual) and either Parameters (shows the box's run settings, which every run starts from and a
-// script's changes are saved into) or a box typed into for Add to Queue (a clip's channel). Its List is the runs, shown
+// script's changes are saved into) or a box typed into for Add to Queue (a clip's channel), and the widget's Start Delay
+// (how long each run shows before it goes: with the parameters, or always if it has none). Its List is the runs, shown
 // under the box's divider
-public sealed partial class WidgetQueueViewModel : ViewModelBase
+public sealed partial class WidgetQueueViewModel : ViewModelBase, ICommitOnLeave
 {
     // private
 
@@ -29,6 +31,7 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase
     [ObservableProperty] private bool _isDisabled; // add to queue dimmed: it'd be ignored
     [ObservableProperty] private bool _isParametersOpen;
     [ObservableProperty] private string _input;
+    [ObservableProperty] private string _startSecondsInput;
 
 
 
@@ -52,6 +55,7 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase
         _widget = widget;
         _add = add;
         _input = "";
+        _startSecondsInput = Format(widget.StartSeconds);
         HasParameters = hasParameters;
         InputPlaceholder = inputPlaceholder;
         List = new(widget, runningText);
@@ -60,6 +64,7 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase
         _widget.QueueChanged += Sync;
         _widget.PausedChanged += Sync;
         _widget.IsDisabledChanged += OnWidgetIsDisabledChanged;
+        _widget.SettingsChanged += OnWidgetSettingsChanged;
     }
 
 
@@ -89,6 +94,15 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase
 
 
 
+    // the start delay box, left: applied, or put back if it's refused
+    public void Commit()
+    {
+        var ok = double.TryParse(StartSecondsInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) && _widget.TrySetStartSeconds(seconds);
+        if (!ok || StartSecondsInput != Format(_widget.StartSeconds)) StartSecondsInput = Format(_widget.StartSeconds);
+    }
+
+
+
     // model events
 
 
@@ -106,6 +120,14 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase
 
 
 
+    private void OnWidgetSettingsChanged() => StartSecondsInput = Format(_widget.StartSeconds); // a script set it
+
+
+
+    private static string Format(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+
+
     // disposal
 
 
@@ -115,6 +137,7 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase
         _widget.QueueChanged -= Sync;
         _widget.PausedChanged -= Sync;
         _widget.IsDisabledChanged -= OnWidgetIsDisabledChanged;
+        _widget.SettingsChanged -= OnWidgetSettingsChanged;
         List.Dispose();
     }
 }

@@ -62,7 +62,7 @@ public partial class InputListViewModel : ViewModelBase, IDisposable, IDroppable
         _keyConfigurator = keyConfigurator;
 
         _deviceMenus = new(_list.Devices ?? []);
-        _configBar = new(_list.Configs);
+        _configBar = new(_list.Configs, InputSaveManager.FileName);
         _slots = [];
 
         ShowSlots();

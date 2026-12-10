@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -349,4 +350,124 @@ public sealed class PartyPreview : Control
                 context.DrawText(name, new Point(rect.X + 2, rect.Y + 2));
             }
     }
+}
+
+
+
+// a Dice widget's preview: its board (a thin outline) fitted in at the left, each die drawn like its page draws it (its
+// faces towards the viewer, lit from the top left, numbers on them, a shadow under it that moves off as it bounces up),
+// a many-sided die's number big on it once it's landed (its faces are small), the total in front
+public sealed class DicePreview : Control
+{
+    public static readonly StyledProperty<DiceFrame?> FrameProperty = AvaloniaProperty.Register<DicePreview, DiceFrame?>(nameof(Frame));
+
+    public DiceFrame? Frame { get => GetValue(FrameProperty); set => SetValue(FrameProperty, value); }
+
+
+
+    static DicePreview() => AffectsRender<DicePreview>(FrameProperty);
+
+
+
+    public override void Render(DrawingContext context)
+    {
+        if (Frame is not { } frame || frame.BoardWidth <= 0 || frame.BoardHeight <= 0) return;
+        var scale = Math.Min(Bounds.Width / frame.BoardWidth, Bounds.Height / frame.BoardHeight);
+        if (scale <= 0) return;
+
+        var top = (Bounds.Height - frame.BoardHeight * scale) / 2;
+        var board = new Rect(0, top, frame.BoardWidth * scale, frame.BoardHeight * scale);
+        context.DrawRectangle(null, new Pen(new SolidColorBrush(Color.FromArgb(128, 255, 255, 255)), 1), board.Deflate(0.5));
+
+        using var clip = context.PushClip(board);
+        using var faded = context.PushOpacity(frame.Alpha);
+        var light = new V3(-0.35, -0.55, 0.76).Normalized;
+
+        // the shadows first, under every die
+        var shadow = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0));
+        foreach (var die in frame.Dice)
+        {
+            var r = frame.DieSize / 2 * scale;
+            context.DrawEllipse(shadow, null, new Point(die.X * scale + die.H * r * 0.3, top + die.Y * scale + die.H * r * 0.5), r * 0.8, r * 0.8);
+        }
+
+        foreach (var die in frame.Dice)
+        {
+            var r = frame.DieSize / 2 * scale * (1 + 0.3 * die.H);
+            var center = new Point(die.X * scale, top + die.Y * scale);
+            var color = Color.TryParse(die.Color, out var c) ? c : Colors.Red;
+            var numberBrush = new SolidColorBrush(Color.TryParse(die.NumberColor, out var n) ? n : Colors.White);
+            var edge = new Pen(new SolidColorBrush(Shade(color, 0.45)), Math.Max(1, r * 0.03), lineJoin: PenLineJoin.Round);
+            Point On(V3 v) => new(center.X + v.X * r, center.Y + v.Y * r);
+            var corners = die.Shape.Vertices.Select(v => On(die.Turn.Apply(v))).ToArray(); // each corner once
+
+            // the faces towards the viewer, one geometry per shade (a many-sided die has hundreds: drawn one by one, they lag)
+            var shades = new SortedDictionary<int, StreamGeometryContext>();
+            var geometries = new Dictionary<int, StreamGeometry>();
+            var labels = new List<DieFace>();
+            foreach (var face in die.Shape.Faces)
+            {
+                var normal = die.Turn.Apply(face.Normal);
+                if (normal.Z <= 1e-3) continue; // facing away
+
+                var level = (int)Math.Round(32 * Math.Max(0, normal.Dot(light)));
+                if (!shades.TryGetValue(level, out var g))
+                {
+                    geometries[level] = new StreamGeometry();
+                    shades[level] = g = geometries[level].Open();
+                }
+                g.BeginFigure(corners[face.Corners[0]], true);
+                foreach (var corner in face.Corners.Skip(1)) g.LineTo(corners[corner]);
+                g.EndFigure(true);
+                if (face.Label > 0 && normal.Z >= 0.3) labels.Add(face);
+            }
+            foreach (var (level, g) in shades)
+            {
+                g.Dispose();
+                context.DrawGeometry(new SolidColorBrush(Shade(color, 0.5 + 0.5 * level / 32.0)), edge, geometries[level]);
+            }
+
+            // their numbers (foreshortened with them), unless too small to read on stream (under 6 board pixels)
+            foreach (var face in labels)
+            {
+                var text = DiceNumbers.Text(die.LabelOf(face.Label), die.Shape.Sides);
+                var size = face.Size * r * DiceNumbers.SizeFor(text);
+                if (size / scale < 6) continue;
+                var label = Text(text, Math.Max(1, size), numberBrush);
+                var at = On(die.Turn.Apply(face.Center));
+                var (right, up) = (die.Turn.Apply(face.Right), die.Turn.Apply(face.Up));
+                using (context.PushTransform(new Matrix(right.X, right.Y, -up.X, -up.Y, at.X, at.Y)))
+                    context.DrawText(label, new Point(-label.Width / 2, -label.Height / 2));
+            }
+
+            // landed: its number big on it (a many-sided die's, or one whose number is underneath, like a d4's)
+            if (frame.Landed && die.ShowBig)
+            {
+                var big = Text(die.Result.ToString(CultureInfo.InvariantCulture), r * 0.75, numberBrush);
+                var at = new Point(center.X - big.Width / 2, center.Y - big.Height / 2);
+                if (big.BuildGeometry(at) is { } geometry) context.DrawGeometry(numberBrush, new Pen(new SolidColorBrush(Shade(color, 0.35)), Math.Max(1, r * 0.06)), geometry);
+            }
+        }
+
+        // the total, in the middle: a box like the wheel's winner
+        if (frame.Total is { } total)
+        {
+            var size = Math.Max(8, frame.BoardHeight * 0.07 * scale);
+            var text = Text($"Total: {total}", size, Brushes.White);
+            var pad = size * 0.5;
+            var box = new Rect(board.Center.X - text.Width / 2 - pad, board.Center.Y - size * 0.85, text.Width + pad * 2, size * 1.7);
+            context.DrawRectangle(new SolidColorBrush(Color.FromArgb(235, 15, 15, 15)), new Pen(Brushes.White, Math.Max(2, size * 0.12)), box, box.Height * 0.25, box.Height * 0.25);
+            context.DrawText(text, new Point(box.Center.X - text.Width / 2, box.Center.Y - text.Height / 2));
+        }
+    }
+
+
+
+    private static Color Shade(Color color, double k) =>
+        Color.FromRgb((byte)Math.Clamp(color.R * k, 0, 255), (byte)Math.Clamp(color.G * k, 0, 255), (byte)Math.Clamp(color.B * k, 0, 255));
+
+
+
+    private static FormattedText Text(string text, double size, IBrush brush) => new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+        new Typeface("Segoe UI", FontStyle.Normal, FontWeight.Bold), size, brush);
 }
