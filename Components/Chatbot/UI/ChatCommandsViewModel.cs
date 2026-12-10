@@ -32,6 +32,7 @@ public partial class ChatCommandsViewModel : ViewModelBase
     [ObservableProperty] private bool _testIsModerator;
     [ObservableProperty] private bool _testIsVip;
     [ObservableProperty] private bool _testIsSubscriber;
+    [ObservableProperty] private bool _testIsFirstMessage;
     [ObservableProperty] private string _testResult; // whether the last test message ran a command
 
 
@@ -63,6 +64,7 @@ public partial class ChatCommandsViewModel : ViewModelBase
         _testIsModerator = false;
         _testIsVip = false;
         _testIsSubscriber = false;
+        _testIsFirstMessage = false;
         _testResult = "";
 
         _layout.PanelSizeChanged += OnLayoutPanelSizeChanged;
@@ -81,7 +83,7 @@ public partial class ChatCommandsViewModel : ViewModelBase
     // runs the message through the chat tree like a real one (the bot's own messages are the only ones skipped for real)
     [RelayCommand] private void OnSendTestPressed()
     {
-        var parameters = ChatEvents.SampleChatParameters(TestUser, TestMessage, TestIsModerator, TestIsVip, TestIsSubscriber);
+        var parameters = ChatEvents.SampleChatParameters(TestUser, TestMessage, TestIsModerator, TestIsVip, TestIsSubscriber, TestIsFirstMessage);
         var ran = _model.TryMatchMessage(new ChatMatchState(TestMessage, 0, parameters));
         TestResult = ran ? "Ran a command" : "No command matched";
     }

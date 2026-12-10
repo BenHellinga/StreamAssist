@@ -16,7 +16,7 @@ public class GetFollowerInfoBlock : AdaptableValueBlock
 
 
     [JsonIgnore] public override string Name => "Get Follower Info";
-    [JsonIgnore] public override string Description => "Whether a user follows you, how many days, or since when (e.g. for !followage). User is their login name, {userLogin} is whoever triggered this. Picking a setting picks its type. Twitch actions wait their turn, one per second.";
+    [JsonIgnore] public override string Description => "Whether a user follows you, how many days, or since when (e.g. for !followage). User is their name, {user} is whoever triggered this. Picking a setting picks its type. Twitch actions wait their turn, one per second.";
     [JsonIgnore] public override string? Subgroup => "Users";
 
 
@@ -95,7 +95,7 @@ public class GetFollowerInfoBlock : AdaptableValueBlock
         _setting = new("Setting", GetSettingMenuItems, "Days Following");
         _user = new("User");
         _slots = [_setting, _user];
-        _user.SetText("{userLogin}");
+        _user.SetText("{user}");
 
         _setting.TextChanged += OnSettingPicked;
         TrackSlots();

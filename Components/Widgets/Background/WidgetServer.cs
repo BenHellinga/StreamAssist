@@ -17,8 +17,8 @@ namespace StreamAssist.Components.Widgets.Background;
 // the widgets' little web server on 127.0.0.1:<port> (plain sockets, like SpotifyLoginListener: windows only lets
 // HttpListener use that address as admin):
 //   /widget/<name>  the widget's page (OBS's browser source, or a browser to look at it)
-//   /asset/<path>   a file inside Assets/ (the widget's images)
-//   /ws/<name>      the page's live connection: the app sends it what to draw (Send), it sends nothing back
+//   /asset/<path>   a file inside Assets/ (the widgets' images and videos; a part of one when asked, so a video can seek)
+//   /ws/<name>      the page's live connection: the app sends it what to draw (Send), it tells the app little (an image's shape)
 // Work happens off the UI thread; Joined is raised on whichever thread accepted the page, the owner posts it on
 public sealed class WidgetServer : IDisposable
 {
@@ -187,7 +187,7 @@ public sealed class WidgetServer : IDisposable
             }
 
             if (path.StartsWith("/widget/")) await RespondAsync(stream, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(_page(path["/widget/".Length..])), ct);
-            else if (path.StartsWith("/asset/") && _asset(path["/asset/".Length..]) is { } file) await RespondAsync(stream, "200 OK", file.Type, file.Data, ct);
+            else if (path.StartsWith("/asset/") && _asset(path["/asset/".Length..]) is { } file) await RespondFileAsync(stream, request, file.Type, file.Data, ct);
             else await RespondAsync(stream, "404 Not Found", "text/plain", Encoding.UTF8.GetBytes("not found"), ct);
             tcp.Dispose();
         }
@@ -277,11 +277,38 @@ public sealed class WidgetServer : IDisposable
 
 
 
-    private static async Task RespondAsync(Stream stream, string status, string type, byte[] body, CancellationToken ct)
+    private static async Task RespondAsync(Stream stream, string status, string type, byte[] body, CancellationToken ct, string extraHeaders = "")
     {
-        var head = $"HTTP/1.1 {status}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        var head = $"HTTP/1.1 {status}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\n{extraHeaders}Cache-Control: no-store\r\nConnection: close\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct);
         await stream.WriteAsync(body, ct);
+    }
+
+
+
+    // a file, or the part of it the page asked for ("Range: bytes=start-end", how a browser seeks a video)
+    private static Task RespondFileAsync(Stream stream, string request, string type, byte[] data, CancellationToken ct)
+    {
+        var range = request.Split("\r\n").FirstOrDefault(l => l.StartsWith("Range:", StringComparison.OrdinalIgnoreCase))?.Split('=', 2) is [_, var spec]
+            ? spec.Split(',')[0].Trim().Split('-') : null;
+        if (range is not [var from, var to] || data.Length == 0) return RespondAsync(stream, "200 OK", type, data, ct, "Accept-Ranges: bytes\r\n");
+
+        long start, end;
+        if (from == "") // the last n bytes
+        {
+            start = long.TryParse(to, out var last) ? Math.Max(0, data.Length - last) : 0;
+            end = data.Length - 1;
+        }
+        else
+        {
+            start = long.TryParse(from, out var first) ? first : 0;
+            end = long.TryParse(to, out var stop) ? Math.Min(stop, data.Length - 1) : data.Length - 1;
+        }
+        if (start >= data.Length || start > end)
+            return RespondAsync(stream, "416 Range Not Satisfiable", "text/plain", [], ct, $"Content-Range: bytes */{data.Length}\r\n");
+
+        var part = data.AsSpan((int)start, (int)(end - start + 1)).ToArray();
+        return RespondAsync(stream, "206 Partial Content", type, part, ct, $"Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{data.Length}\r\n");
     }
 
 

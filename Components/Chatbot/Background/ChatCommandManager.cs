@@ -43,7 +43,7 @@ public class ChatCommandManager : IDisposable
         // the bot's own messages never trigger commands (so it can't set itself off)
         if (_manager.BotUserId != null && e.GetString("chatter_user_id") == _manager.BotUserId) return;
 
-        var parameters = e.ChatParameters();
+        var parameters = e.ChatParameters(_model.ChatHistory.TryAddChatter(e.GetString("chatter_user_id") ?? ""));
         _model.ChatHistory.Add(parameters);
 
         var text = e.GetString("message", "text") ?? "";

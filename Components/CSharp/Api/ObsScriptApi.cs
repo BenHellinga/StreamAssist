@@ -96,6 +96,13 @@ public sealed class ObsScriptApi(TriggerContext context) : ScriptApiPart(context
 
 
 
+    public Task MoveAsync(string source, double x, double y, ObsAnchor point = ObsAnchor.Center, string? scene = null) => UiThread.RunAsync(async () =>
+    {
+        if (!(await Obs.TryMoveAsync(scene ?? "", source, x, y, Spaced(point))).Ok) throw Logged("not moved");
+    });
+
+
+
     public Task ResizeAsync(string source, double width, double height, ObsAnchor keepFixed = ObsAnchor.TopLeft, string? scene = null) => UiThread.RunAsync(async () =>
     {
         if (!(await Obs.TryResizeAsync(scene ?? "", source, (_, _) => (width, height), Spaced(keepFixed))).Ok) throw Logged("not resized");
@@ -162,6 +169,31 @@ public sealed class ObsScriptApi(TriggerContext context) : ScriptApiPart(context
     {
         var (ok, status) = await Obs.TryGetOutputAsync(Spaced(output));
         return ok ? new(status.Active, status.Time) : throw Logged($"{Spaced(output).ToLowerInvariant()} not read");
+    });
+
+
+
+    public Task<string> GetProfileAsync() => UiThread.RunAsync<string>(async () =>
+    {
+        var (ok, profile) = await Obs.TryGetProfileAsync();
+        return ok ? profile! : throw Logged("profile not read");
+    });
+
+
+
+    public Task<IReadOnlyList<string>> GetProfilesAsync() => UiThread.RunAsync<IReadOnlyList<string>>(async () =>
+    {
+        var (ok, profiles) = await Obs.TryGetProfilesAsync();
+        return ok ? profiles! : throw Logged("profiles not read");
+    });
+
+
+
+    public Task SetProfileAsync(string profile) => UiThread.RunAsync(async () =>
+    {
+        var obs = Obs;
+        if (profile.Trim() == "") throw Error("no profile given");
+        if (!(await obs.TrySetProfileAsync(profile)).Ok) throw Logged("profile not switched");
     });
 
 

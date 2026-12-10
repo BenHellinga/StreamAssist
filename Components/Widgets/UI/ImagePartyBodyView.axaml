@@ -20,112 +20,155 @@
         </Style>
     </UserControl.Styles>
 
-    <!-- an Image Party's settings (a label and a box per row; When Corner Hit's bind box like a dock button's), its items
-         under a subheading, a divider, then its preview. Laid out like the other widgets: the divider runs the body's
-         full height, the settings and preview pad ContentPadding inside them -->
+    <!-- an Image Party's settings (a label and a box per row; When Corner Hit's bind box like a dock button's), its Items
+         heading, the add settings under Parameters (a row each), a divider, its items; then a divider and its preview.
+         Laid out like the other widgets: the vertical divider runs the body's full height, both sides pad ContentPadding -->
 
     <Grid ColumnDefinitions="Auto,Auto,*">
 
-        <StackPanel Grid.Column="0" Spacing="{DynamicResource MediumVerticalGap}" VerticalAlignment="Top" Margin="{s:Gap PadAll}">
+        <!-- the left column: its settings and Items heading padded, a divider edge to edge, then its items padded -->
+        <StackPanel Grid.Column="0" VerticalAlignment="Top">
+            <StackPanel Spacing="{DynamicResource MediumVerticalGap}" Margin="{s:Gap PadAll}">
 
-            <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto"
-                  RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+                      RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
 
-                <!-- the screen the items bounce around: set the OBS browser source to the same size -->
-                <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Canvas Size:" VerticalAlignment="Center"/>
-                <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
-                    <TextBox Classes="Commit" Text="{Binding CanvasWidthInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-                    <TextBlock Classes="Label" Text="×" VerticalAlignment="Center"/>
-                    <TextBox Classes="Commit" Text="{Binding CanvasHeightInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                    <!-- the screen the items bounce around: set the OBS browser source to the same size -->
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Canvas Size:" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                        <TextBox Classes="Commit" Text="{Binding CanvasWidthInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                        <TextBlock Classes="Label" Text="×" VerticalAlignment="Center"/>
+                        <TextBox Classes="Commit" Text="{Binding CanvasHeightInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                    </StackPanel>
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Speed Multiplier:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding SpeedMultiplierInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                    <!-- 0: mirror bounces, 1: random ones -->
+                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Randomness:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="2" Grid.Column="1" Classes="Commit" Text="{Binding RandomnessInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Size Multiplier:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="3" Grid.Column="1" Classes="Commit" Text="{Binding SizeMultiplierInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                    <!-- bind box: click to edit below, green = bound, red = off, flashes when a corner's hit -->
+                    <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="When Corner Hit:" VerticalAlignment="Center"/>
+                    <Border Grid.Row="4" Grid.Column="1" DataContext="{Binding CornerBindBox}" x:DataType="ui:CornerBindBoxViewModel"
+                            Classes="Panel Droppable Clickable"
+                            Classes.Bound="{Binding IsBound}"
+                            Classes.Disabled="{Binding IsDisabled}"
+                            Classes.Triggered="{Binding IsTriggered}"
+                            MinWidth="{DynamicResource ControlMinWidth}" MinHeight="{DynamicResource ControlHeight}" HorizontalAlignment="Left"
+                            DragDrop.AllowDrop="True"
+                            DragDrop.DragOver="OnDragOver"
+                            DragDrop.DragLeave="OnDragLeave"
+                            DragDrop.Drop="OnDrop"
+                            PointerPressed="OnBindBoxPointerPressed">
+                        <!-- an invisible copy of the buttons keeps their room, so the text doesn't move -->
+                        <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                            <TextBlock Grid.Column="0" Classes="BoxText" Text="Corner Hit" Classes.Placeholder="{Binding !IsBound}"
+                                       Margin="{s:Gap BoxTextMargin}" HorizontalAlignment="Left"/>
+                            <Panel Grid.Column="1">
+                                <blocks:EditButtons Opacity="0" IsHitTestVisible="False"/>
+                                <blocks:EditButtons Classes="HoverOnly"/>
+                                <blocks:PasteButton HorizontalAlignment="Right" VerticalAlignment="Top" Margin="{s:Gap CornerMargin}"/>
+                            </Panel>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- Items: Clear (every item off; dimmed while there are none), Add Item (the settings below, kept for another),
+                     Parameters ▸ / ▾ (shows them) -->
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                    <TextBlock Classes="Label Subheading" Text="Items" VerticalAlignment="Center"/>
+                    <Button Content="Clear" Command="{Binding ClearPressedCommand}" VerticalAlignment="Center" IsEnabled="{Binding !IsEmpty}"/>
+                    <Button Content="Add Item" Command="{Binding AddPressedCommand}" VerticalAlignment="Center"/>
+                    <Button Command="{Binding ParametersTogglePressedCommand}" VerticalAlignment="Center">
+                        <Panel>
+                            <TextBlock Text="Parameters ▸" IsVisible="{Binding !IsParametersOpen}"/>
+                            <TextBlock Text="Parameters ▾" IsVisible="{Binding IsParametersOpen}"/>
+                        </Panel>
+                    </Button>
                 </StackPanel>
 
-                <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Speed Multiplier:" VerticalAlignment="Center"/>
-                <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding SpeedMultiplierInput}" HorizontalAlignment="Left"
-                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-
-                <!-- 0: mirror bounces, 1: random ones -->
-                <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Randomness:" VerticalAlignment="Center"/>
-                <TextBox Grid.Row="2" Grid.Column="1" Classes="Commit" Text="{Binding RandomnessInput}" HorizontalAlignment="Left"
-                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-
-                <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Size Multiplier:" VerticalAlignment="Center"/>
-                <TextBox Grid.Row="3" Grid.Column="1" Classes="Commit" Text="{Binding SizeMultiplierInput}" HorizontalAlignment="Left"
-                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-
-                <!-- bind box: click to edit below, green = bound, red = off, flashes when a corner's hit -->
-                <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="When Corner Hit:" VerticalAlignment="Center"/>
-                <Border Grid.Row="4" Grid.Column="1" DataContext="{Binding CornerBindBox}" x:DataType="ui:CornerBindBoxViewModel"
-                        Classes="Panel Droppable Clickable"
-                        Classes.Bound="{Binding IsBound}"
-                        Classes.Disabled="{Binding IsDisabled}"
-                        Classes.Triggered="{Binding IsTriggered}"
-                        MinWidth="{DynamicResource ControlMinWidth}" MinHeight="{DynamicResource ControlHeight}" HorizontalAlignment="Left"
-                        DragDrop.AllowDrop="True"
-                        DragDrop.DragOver="OnDragOver"
-                        DragDrop.DragLeave="OnDragLeave"
-                        DragDrop.Drop="OnDrop"
-                        PointerPressed="OnBindBoxPointerPressed">
-                    <!-- an invisible copy of the buttons keeps their room, so the text doesn't move -->
-                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-                        <TextBlock Grid.Column="0" Classes="BoxText" Text="Corner Hit" Classes.Placeholder="{Binding !IsBound}"
-                                   Margin="{s:Gap BoxTextMargin}" HorizontalAlignment="Left"/>
-                        <Panel Grid.Column="1">
-                            <blocks:EditButtons Opacity="0" IsHitTestVisible="False"/>
-                            <blocks:EditButtons Classes="HoverOnly"/>
-                            <blocks:PasteButton HorizontalAlignment="Right" VerticalAlignment="Top" Margin="{s:Gap CornerMargin}"/>
-                        </Panel>
-                    </Grid>
-                </Border>
-            </Grid>
-
-            <TextBlock Classes="Label Subheading" Text="Items"/>
-
-            <!-- file | Browse… | size | speed | muted (a video's); the empty last row adds one, emptying a file removes it.
-                 Labels over size, speed and muted (the same shared columns, so they line up) -->
-            <StackPanel Spacing="{DynamicResource SmallVerticalGap}" Grid.IsSharedSizeScope="True">
-                <Grid ColumnSpacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartyPath"/>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartyBrowse"/>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartySize"/>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartySpeed"/>
-                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartyMuted"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="2" Classes="Label" Text="Size (px)"/>
-                    <TextBlock Grid.Column="3" Classes="Label" Text="Speed (px/s)"/>
-                    <TextBlock Grid.Column="4" Classes="Label" Text="Muted"/>
+                <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" IsVisible="{Binding IsParametersOpen}"
+                      RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Image:" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                        <TextBox Text="{Binding NewFileInput}" PlaceholderText="Image or gif…"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                        <Button Content="Browse…" Command="{Binding BrowseNewPressedCommand}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Size (px):" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding NewSizeInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Speed (px/s):" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding NewSpeedInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                    <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Time (s):" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding NewSecondsInput}" HorizontalAlignment="Left" PlaceholderText="Empty: stays"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                    <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="Copies:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding NewCountInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
                 </Grid>
-                <ScrollViewer MaxHeight="{DynamicResource WidgetListMaxHeight}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <ItemsControl ItemsSource="{Binding Rows}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
+            </StackPanel>
 
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="ui:PartyItemRowViewModel">
-                                <Grid ColumnSpacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartyPath"/>
-                                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartyBrowse"/>
-                                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartySize"/>
-                                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartySpeed"/>
-                                        <ColumnDefinition Width="Auto" SharedSizeGroup="PartyMuted"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Grid.Column="0" Classes="Commit" Text="{Binding PathInput}" Classes.New="{Binding !HasPath}" HorizontalAlignment="Left"
-                                             PlaceholderText="New image, gif or video…" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-                                    <Button Grid.Column="1" Content="Browse…" Command="{Binding BrowsePressedCommand}" VerticalAlignment="Center"/>
-                                    <TextBox Grid.Column="2" Classes="Commit" Text="{Binding SizeInput}" IsVisible="{Binding HasPath}"
-                                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-                                    <TextBox Grid.Column="3" Classes="Commit" Text="{Binding SpeedInput}" IsVisible="{Binding HasPath}"
-                                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-                                    <CheckBox Grid.Column="4" IsChecked="{Binding Muted}" IsVisible="{Binding IsVideo}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                                </Grid>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+            <Border Classes="Divider"/>
+
+            <StackPanel Margin="{s:Gap PadAll}">
+                <!-- file | size | speed | time left | remove; labels over size, speed and time (the same shared columns, so
+                     they line up) -->
+                <TextBlock Classes="Description" Text="No items" IsVisible="{Binding IsEmpty}"/>
+                <StackPanel Spacing="{DynamicResource SmallVerticalGap}" Grid.IsSharedSizeScope="True" IsVisible="{Binding !IsEmpty}">
+                    <Grid ColumnSpacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartyName"/>
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartySize"/>
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartySpeed"/>
+                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartyLeft"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="1" Classes="Label" Text="Size (px)"/>
+                        <TextBlock Grid.Column="2" Classes="Label" Text="Speed (px/s)"/>
+                        <TextBlock Grid.Column="3" Classes="Label" Text="Left"/>
+                    </Grid>
+                    <ScrollViewer MaxHeight="{DynamicResource WidgetListMaxHeight}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding Rows}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="ui:PartyItemRowViewModel">
+                                    <Grid ColumnSpacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartyName"/>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartySize"/>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartySpeed"/>
+                                            <ColumnDefinition Width="Auto" SharedSizeGroup="PartyLeft"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Classes="Label" Text="{Binding Name}" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                                        <TextBox Grid.Column="1" Classes="Commit" Text="{Binding SizeInput}"
+                                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                                        <TextBox Grid.Column="2" Classes="Commit" Text="{Binding SpeedInput}"
+                                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                                        <TextBlock Grid.Column="3" Classes="Label" Text="{Binding Left}" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="4" Classes="Square Medium" Command="{Binding RemovePressedCommand}">
+                                            <Path Classes="Icon" Data="{StaticResource StopIcon}"/>
+                                        </Button>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </StackPanel>
             </StackPanel>
         </StackPanel>
 

@@ -10,8 +10,10 @@ namespace StreamAssist.Components.Dashboard.Model;
 
 
 // one config of the Dashboard tab: its docks and how they're laid out (a tree of splits, see DockLayoutNode). Every dock
-// is somewhere in the layout: a new one goes beside the dock it's dropped on, removing one closes up the gap. Names are
-// unique (case ignored), blocks find docks by name
+// of its own is somewhere in the layout: a new one goes beside the dock it's dropped on, removing one closes up the gap.
+// The built-in docks (the app's, DashboardComponentModel) aren't its own: its layout can show each of them once, and
+// removing one only takes it off the layout (it carries on, and can be dragged back from the dock list). Names are unique
+// with the built-in ones too (case ignored), blocks find docks by name
 public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
 {
     // private
@@ -21,6 +23,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
     private string _name;
     private readonly List<DockModel> _docks;
     private DockLayoutNode? _layout;
+    private IReadOnlyList<DockModel> _builtIn; // the app's (attached by the DashboardComponentModel)
 
 
 
@@ -31,6 +34,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
     [JsonIgnore] public string Name => _name;
     [JsonIgnore] public IReadOnlyList<DockModel> Docks => _docks; // in the order they were added (the dock list)
     [JsonIgnore] public DockLayoutNode? Layout => _layout; // null with no docks
+    [JsonIgnore] public IReadOnlyList<DockModel> BuiltInDocks => _builtIn;
 
 
 
@@ -84,7 +88,13 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
         _name = "";
         _docks = [];
         _layout = null;
+        _builtIn = [];
     }
+
+
+
+    // the built-in docks its layout can show (the same ones for every config)
+    public void AttachBuiltIn(IReadOnlyList<DockModel> builtIn) => _builtIn = builtIn;
 
 
 
@@ -92,7 +102,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
     // is gone closes up), and names made unique
     public void OnDeserialized()
     {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(DockModel.BuiltIns.Select(b => b.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var dock in _docks)
         {
             if (dock.Name.Trim() != "" && names.Add(dock.Name)) continue;
@@ -103,7 +113,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
             dock.SetName($"Dock {n}");
         }
 
-        var ids = _docks.Select(d => d.Id).ToHashSet();
+        var ids = _docks.Select(d => d.Id).Concat(DockModel.BuiltIns.Select(b => b.Id)).ToHashSet();
         _layout = _layout == null ? null : Tidy(_layout, ids);
         foreach (var dock in _docks.Where(d => !Contains(_layout, d.Id)))
             Place(dock);
@@ -127,8 +137,50 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
 
 
 
+    // a built-in dock or one of its own, by name
     public DockModel? FindDock(string name) =>
-        _docks.FirstOrDefault(d => string.Equals(d.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+        _builtIn.Concat(_docks).FirstOrDefault(d => string.Equals(d.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+
+
+
+    // the dock a layout region shows (null: none of its own and no built-in one with that id)
+    public DockModel? DockById(string id) => _docks.Concat(_builtIn).FirstOrDefault(d => d.Id == id);
+
+
+
+    // whether its layout shows this dock (a built-in one may not be in it)
+    public bool IsPlaced(DockModel dock) => Contains(_layout, dock.Id);
+
+
+
+    // a built-in dock put on its layout, beside another dock (or on the right of everything); it shows once
+    public bool TryPlaceBuiltIn(DockModel dock, DockModel? target = null, DockEdge edge = DockEdge.Right)
+    {
+        if (!_builtIn.Contains(dock))
+        {
+            AppLog.WriteError($"can't place dock '{dock.Name}', it isn't a built-in dock");
+            return false;
+        }
+
+        if (IsPlaced(dock))
+        {
+            AppLog.WriteError($"can't place dock '{dock.Name}', it's already on the dashboard");
+            return false;
+        }
+
+        if (target != null && !IsPlaced(target))
+        {
+            AppLog.WriteError($"can't place dock beside '{target.Name}', not found");
+            return false;
+        }
+
+        if (target == null) Place(dock);
+        else _layout = Insert(_layout!, dock.Id, target.Id, edge);
+
+        LayoutChanged?.Invoke();
+        Changed?.Invoke();
+        return true;
+    }
 
 
 
@@ -138,7 +190,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
         var trimmed = name.Trim();
         if (!IsFreeName(trimmed, null)) return false;
 
-        if (target != null && !_docks.Contains(target))
+        if (target != null && !IsPlaced(target))
         {
             AppLog.WriteError($"can't add dock beside '{target.Name}', not found");
             return false;
@@ -168,7 +220,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
     {
         var title = DockModel.KindTitle(kind);
         var name = title;
-        for (var n = 2; FindDock(name) != null; n++) name = $"{title} {n}";
+        for (var n = 2; FindDock(name) != null || DockModel.IsBuiltInName(name); n++) name = $"{title} {n}";
         return name;
     }
 
@@ -177,6 +229,12 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
     public bool TryRenameDock(DockModel dock, string name)
     {
         var trimmed = name.Trim();
+        if (dock.IsBuiltIn)
+        {
+            if (trimmed != dock.Name) AppLog.WriteError($"can't rename dock '{dock.Name}', it's built in");
+            return trimmed == dock.Name;
+        }
+
         if (!_docks.Contains(dock))
         {
             AppLog.WriteError($"can't rename dock '{dock.Name}', not found");
@@ -210,7 +268,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
 
         var name = copied.Name.Trim() == "" ? DockModel.KindTitle(copied.Kind) : copied.Name.Trim();
         var title = name;
-        for (var n = 2; FindDock(name) is { } other && other != blank; n++) name = $"{title} {n}";
+        for (var n = 2; FindDock(name) is { } other && other != blank || DockModel.IsBuiltInName(name); n++) name = $"{title} {n}";
 
         if (DockModel.CopyOf(copied, blank.Id, name) is not { } dock)
         {
@@ -231,9 +289,20 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
 
 
 
-    // the dock goes, and its region closes up (the neighbours share its space)
+    // the dock goes, and its region closes up (the neighbours share its space). A built-in one only leaves the layout:
+    // it carries on where nothing shows it
     public bool TryRemoveDock(DockModel dock)
     {
+        if (dock.IsBuiltIn && _builtIn.Contains(dock))
+        {
+            if (!IsPlaced(dock)) return true;
+
+            _layout = Remove(_layout, dock.Id);
+            LayoutChanged?.Invoke();
+            Changed?.Invoke();
+            return true;
+        }
+
         if (!_docks.Contains(dock))
         {
             AppLog.WriteError($"can't remove dock '{dock.Name}', not found");
@@ -257,7 +326,7 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
     // that already runs the right way, otherwise the target's region splits in two. Onto itself does nothing
     public bool TryMoveDock(DockModel dock, DockModel target, DockEdge edge)
     {
-        if (!_docks.Contains(dock) || !_docks.Contains(target))
+        if (!IsPlaced(dock) || !IsPlaced(target))
         {
             AppLog.WriteError($"can't move dock '{dock.Name}', not found");
             return false;
@@ -435,6 +504,18 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
         if (name == "")
         {
             AppLog.WriteError("dock needs a name");
+            return false;
+        }
+
+        if (DockModel.IsNoDock(name))
+        {
+            AppLog.WriteError($"can't name a dock '{name}', it means no dock");
+            return false;
+        }
+
+        if (DockModel.IsBuiltInName(name) && self?.IsBuiltIn != true)
+        {
+            AppLog.WriteError($"dock '{name}' already exists (a built-in one)");
             return false;
         }
 

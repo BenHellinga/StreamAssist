@@ -70,5 +70,5 @@ public class ClipPlayingCondition : ConditionBlock
 
 
     protected override async Task<bool> CheckAsync(TriggerContext context) =>
-        Api(context).Widgets.IsClipPlaying(await _widget.EvaluateAsync(context));
+        Api(context).Widgets.IsRunning(await _widget.EvaluateAsync(context));
 }

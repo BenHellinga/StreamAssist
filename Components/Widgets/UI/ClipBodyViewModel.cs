@@ -12,9 +12,9 @@ namespace StreamAssist.Components.Widgets.UI;
 
 
 
-// a Clip box's settings (the longest clip it picks, empty: any; how many of the most viewed it picks from) and its
-// preview: blank, or while a clip plays its still (Twitch's player only runs on the widget's page, so the still stands
-// in for it here). A typed value applies when its box is left, a refused one is put back
+// a Clip box's settings (the longest clip it picks, empty: any; how many of the most viewed it picks from), its queue
+// and its preview: blank, or while a clip plays its still (Twitch's player only runs on the widget's page, so the still
+// stands in for it here). A typed value applies when its box is left, a refused one is put back
 public sealed partial class ClipBodyViewModel : ViewModelBase, ICommitOnLeave
 {
     // private
@@ -32,6 +32,14 @@ public sealed partial class ClipBodyViewModel : ViewModelBase, ICommitOnLeave
 
 
 
+    // public
+
+
+
+    public WidgetQueueViewModel Queue { get; }
+
+
+
     // constructor
 
 
@@ -42,11 +50,12 @@ public sealed partial class ClipBodyViewModel : ViewModelBase, ICommitOnLeave
         _shownThumbnail = "";
         _maxSecondsInput = "";
         _topInput = "";
+        Queue = new(clip, "Playing", AddToQueue, hasParameters: false, inputPlaceholder: "Channel");
         ShowSettings();
         ShowPreview();
 
         _clip.SettingsChanged += ShowSettings;
-        _clip.PlaybackChanged += ShowPreview;
+        _clip.QueueChanged += ShowPreview;
     }
 
 
@@ -63,6 +72,15 @@ public sealed partial class ClipBodyViewModel : ViewModelBase, ICommitOnLeave
             MaxSecondsInput = MaxText();
 
         if (!int.TryParse(TopInput.Trim(), out var top) || !_clip.TrySetTopClips(top)) TopInput = TopText();
+    }
+
+
+
+    // Add to Queue: a random clip of the channel typed beside it, with what the box has now (asked of Twitch first)
+    private void AddToQueue(string channel)
+    {
+        Commit();
+        _clip.TryRequestClip(channel);
     }
 
 
@@ -124,6 +142,7 @@ public sealed partial class ClipBodyViewModel : ViewModelBase, ICommitOnLeave
     public override void Dispose()
     {
         _clip.SettingsChanged -= ShowSettings;
-        _clip.PlaybackChanged -= ShowPreview;
+        _clip.QueueChanged -= ShowPreview;
+        Queue.Dispose();
     }
 }

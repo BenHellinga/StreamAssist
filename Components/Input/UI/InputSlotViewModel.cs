@@ -69,9 +69,9 @@ public partial class InputSlotViewModel : ViewModelBase, IEditButtons, ICommitOn
     public bool CanCollapse => true;
     public bool CanCopy => true;
 
-    // the box (its layout, on/off) and its keys' bindings in the config in use, pasted on the ghost slot at the end
+    // the box (its layout, on/off) and its keys' bindings, pasted on the ghost slot at the end
     [RelayCommand] private void OnCopyButtonPressed() =>
-        BlockClipboard.Copy(InputDeviceCopy.Kind, new InputDeviceCopy(_slot.Layout, _slot.IsDisabled, _slot.SelectedConfig?.Keybinds));
+        BlockClipboard.Copy(InputDeviceCopy.Kind, new InputDeviceCopy(_slot.Layout, _slot.IsDisabled, _slot.Keys.Keybinds));
     public bool CanToggle => true;
 
 
@@ -110,7 +110,7 @@ public partial class InputSlotViewModel : ViewModelBase, IEditButtons, ICommitOn
         InitKeys();
 
         SetMenuDevice(_slot.SelectedDevice);
-        SetKeyConfigs(_slot.SelectedConfig);
+        SetKeyConfigs(_slot.Keys);
 
         RefreshMic();
 
@@ -225,19 +225,10 @@ public partial class InputSlotViewModel : ViewModelBase, IEditButtons, ICommitOn
         _keyMap.Clear();
 
         InitKeys();
-        SetKeyConfigs(_slot.SelectedConfig);
+        SetKeyConfigs(_slot.Keys);
         RecomputeDisplaySize();
         OnPropertyChanged(nameof(DeviceMenuItems)); // another kind of device
         SetMenuDevice(_slot.SelectedDevice);
-    }
-
-
-
-    // the tab switched configs: this keyboard's keys in that config
-    private void OnSelectedConfigChanged(KeybindConfigModel? _, KeybindConfigModel? newConfig)
-    {
-        _keyConfigurator?.DeselectKeys(_keys);
-        SetKeyConfigs(newConfig);
     }
 
 
@@ -291,7 +282,6 @@ public partial class InputSlotViewModel : ViewModelBase, IEditButtons, ICommitOn
     private void SubscribeToSlotModel(InputSlotModel slot)
     {
         slot.SelectedDeviceChanged += OnSelectedDeviceChanged;
-        slot.SelectedConfigChanged += OnSelectedConfigChanged;
         slot.LayoutChanged += OnLayoutChanged;
         slot.IsDisabledChanged += OnSlotIsDisabledChanged;
         slot.IsCollapsedChanged += OnSlotIsCollapsedChanged;
@@ -305,7 +295,6 @@ public partial class InputSlotViewModel : ViewModelBase, IEditButtons, ICommitOn
     private void UnsubscribeFromSlotModel(InputSlotModel slot)
     {
         slot.SelectedDeviceChanged -= OnSelectedDeviceChanged;
-        slot.SelectedConfigChanged -= OnSelectedConfigChanged;
         slot.LayoutChanged -= OnLayoutChanged;
         slot.IsDisabledChanged -= OnSlotIsDisabledChanged;
         slot.IsCollapsedChanged -= OnSlotIsCollapsedChanged;

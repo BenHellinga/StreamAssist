@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
 using StreamAssist.Components.OutputConsole.Model;
+using StreamAssist.Scripting;
 
 namespace StreamAssist.Components.Widgets.Model;
 
@@ -13,9 +14,10 @@ public sealed record WheelSlice(string Text, string Color, double Start, double 
 
 
 
-// one spin, decided when it starts: the winner, and the wheel's rotation going from From to To degrees over Length,
-// slowing down as it goes (Ease). The slices are kept as they were, so changing the options mid-spin doesn't change it
-public sealed record WheelSpin(IReadOnlyList<WheelSlice> Slices, int WinnerIndex, double From, double To, TimeSpan Length, DateTime StartedAt)
+// a spin's motion, decided when its turn comes: the winner, and the wheel's rotation going from From to To degrees over
+// Length of its run's clock (so it waits while the wheel is paused), slowing down as it goes (Ease). The slices are the
+// spin's own, so changing the options mid-spin doesn't change it
+public sealed record SpinMotion(IReadOnlyList<WheelSlice> Slices, int WinnerIndex, double From, double To, TimeSpan Length)
 {
     public string Winner => Slices[WinnerIndex].Text;
 
@@ -25,11 +27,39 @@ public sealed record WheelSpin(IReadOnlyList<WheelSlice> Slices, int WinnerIndex
 
 
 
-// a wheel of options that spins (its header's Spin, or the Spin Wheel block) and lands on one, picked at random by
-// weight when the spin starts: fast at first, slowing to a stop, ticking as each slice passes the pointer at the top,
-// then the winner shows in front of the darkened wheel for a while. Its options are saved; its rotation and spin are
-// only kept while the app runs. The WidgetManager times the spin (sounds, then FinishSpin), its pages draw it
-public sealed class WheelWidget : WidgetModel
+// what a spin changes on its wheel before it's queued (null: as it is): these become the box's settings
+public sealed record WheelChanges(
+    IReadOnlyList<WidgetOptionData>? Options = null, double? SpinSeconds = null, double? ShowSeconds = null, string? TickSound = null,
+    string? WinSound = null, double? TickVolume = null, double? WinVolume = null, string? OutputDevice = null);
+
+
+
+// one queued spin: the wheel's slices and settings as they were when it was queued. Once its turn comes it gets its
+// Motion (the winner picked then, by weight), spins, lands (Landed: the winner shows for ShowSeconds), then it's done
+public sealed class WheelRun(string label, IReadOnlyList<WheelSlice> slices, double spinSeconds, double showSeconds,
+    (string Path, double Volume) tick, (string Path, double Volume) win, string outputDevice) : WidgetRun(label)
+{
+    public IReadOnlyList<WheelSlice> Slices { get; } = slices;
+    public double SpinSeconds { get; } = spinSeconds;
+    public double ShowSeconds { get; } = showSeconds;
+    public (string Path, double Volume) Tick { get; } = tick;
+    public (string Path, double Volume) Win { get; } = win;
+    public string OutputDevice { get; } = outputDevice;
+    public SpinMotion? Motion { get; internal set; }
+    public bool Landed { get; internal set; }
+    public TimeSpan ShownFor => Landed ? Elapsed - TimeSpan.FromSeconds(SpinSeconds) : TimeSpan.Zero; // its winner, so far
+    public string Winner => Landed && Motion != null ? Motion.Winner : "";
+}
+
+
+
+// a wheel of options that spins and lands on one, picked at random by weight when the spin's turn comes: fast at first,
+// slowing to a stop, ticking as each slice passes the pointer at the top, then the winner shows in front of the darkened
+// wheel for its Winner Time. Spins are queued (its box's Add to Queue, a script, the Spin Wheel block), each with the options
+// and settings it was queued with (a script's changes become the wheel's own). Its options and settings are saved; its
+// rotation and queue only while the app runs. The WidgetManager times the running spin (sounds, Land, then Finish),
+// its pages draw it
+public sealed class WheelWidget : QueueWidget
 {
     // constants
 
@@ -55,11 +85,7 @@ public sealed class WheelWidget : WidgetModel
     private double _winVolume;
     private string _outputDevice;
     private double _rotation; // where it rests, this session
-    private WheelSpin? _spin;
-    private Action<string>? _onSpinDone;
     private string _lastWinner;
-    private WheelSpin? _lastSpin; // the one that gave the last winner, and when it stopped (a page opened while it shows)
-    private DateTime _finishedAt;
 
 
 
@@ -79,11 +105,10 @@ public sealed class WheelWidget : WidgetModel
     [JsonIgnore] public double WinVolume => _winVolume;
     [JsonIgnore] public string OutputDevice => _outputDevice;
     [JsonIgnore] public double Rotation => _rotation;
-    [JsonIgnore] public WheelSpin? Spin => _spin; // null while it isn't spinning
-    [JsonIgnore] public bool IsSpinning => _spin != null;
+    [JsonIgnore] public WheelRun? Spinning => Current as WheelRun; // spinning or showing its winner
+    [JsonIgnore] public SpinMotion? Spin => Spinning is { Landed: false, Motion: { } motion } ? motion : null; // null unless it's turning
+    [JsonIgnore] public bool IsSpinning => Spin != null;
     [JsonIgnore] public string LastWinner => _lastWinner; // empty until it has spun this session
-    [JsonIgnore] public WheelSpin? LastSpin => _lastSpin;
-    [JsonIgnore] public DateTime FinishedAt => _finishedAt;
 
 
 
@@ -155,7 +180,7 @@ public sealed class WheelWidget : WidgetModel
 
     public event Action? OptionsChanged; // one was added, removed, moved or changed (saved)
     public event Action? SpinStarted;
-    public event Action? SpinFinished;
+    public event Action? SpinFinished; // it stopped, its winner shows
 
 
 
@@ -175,11 +200,7 @@ public sealed class WheelWidget : WidgetModel
         _winVolume = 0.5;
         _outputDevice = "Default";
         _rotation = 0;
-        _spin = null;
-        _onSpinDone = null;
         _lastWinner = "";
-        _lastSpin = null;
-        _finishedAt = DateTime.MinValue;
     }
 
 
@@ -222,66 +243,79 @@ public sealed class WheelWidget : WidgetModel
 
 
 
-    // starts a spin, picking the winner now. False with an error when there's nothing to spin; false and no error
-    // (quietly nothing) while it's off, spinning, or still showing its last winner. onDone gets the winner once it stops
-    public bool TryStartSpin(Action<string>? onDone, out string error, DateTime? now = null)
+    // queues a spin, its changes (checked first, all or nothing) made the wheel's own, then the wheel as it is now. Null
+    // with an error for a bad change or no options; null and no error (quietly nothing) while it's off
+    public WheelRun? TryQueueSpin(WheelChanges? changes, string label, out string error, Action? whenStarts = null, Action<RunOutcome>? whenEnds = null)
     {
         error = "";
-        if (IsDisabled || IsSpinning || IsShowingWinner(now ?? DateTime.UtcNow)) return false;
+        if (IsDisabled) return null;
+
+        if (changes != null)
+        {
+            error = Check(changes);
+            if (error != "") return null;
+            Apply(changes);
+        }
 
         var slices = Slices(FilledOptions);
         if (slices.Count == 0)
         {
             error = $"wheel '{Name}' has no options";
-            return false;
+            return null;
         }
 
-        var options = FilledOptions;
-        var total = options.Sum(o => o.Weight);
-        var pick = Random.Shared.NextDouble() * total;
-        var winner = 0;
-        for (var sum = 0.0; winner < options.Count - 1; winner++)
-        {
-            sum += options[winner].Weight;
-            if (pick < sum) break;
-        }
-
-        // lands somewhere inside the winner's slice (not on its edge), after a few whole turns
-        var slice = slices[winner];
-        var landing = slice.Start + (slice.End - slice.Start) * (0.15 + 0.7 * Random.Shared.NextDouble());
-        var turns = Math.Max(3, Math.Round(_spinSeconds * 1.2));
-        var to = _rotation + turns * 360 + Mod(-landing - _rotation, 360);
-
-        _spin = new(slices, winner, _rotation, to, TimeSpan.FromSeconds(_spinSeconds), now ?? DateTime.UtcNow);
-        _onSpinDone = onDone;
-        SpinStarted?.Invoke();
-        RaiseDrawChanged();
-        return true;
+        var run = new WheelRun(label, slices, _spinSeconds, _showSeconds, (_tickSound, _tickVolume), (_winSound, _winVolume), _outputDevice)
+            { WhenStarts = whenStarts, WhenEnds = whenEnds };
+        return TryQueue(run) ? run : null;
     }
 
 
 
-    // the last spin's winner is still showing (its Winner Time since it stopped): a new spin waits for it
-    public bool IsShowingWinner(DateTime now) => _lastSpin != null && (now - _finishedAt).TotalSeconds < _showSeconds;
-
-
-
-    // the spin has stopped (the WidgetManager, once its time is up): it rests there, showing its winner. Gives back the
-    // winner's callback (Spin Wheel's When Done), for the WidgetManager to run once the winner has shown for its time
-    public Action? FinishSpin()
+    // the running spin has stopped (the WidgetManager, once its time is up): it rests there, showing its winner until
+    // the WidgetManager finishes it after its Winner Time
+    public void Land(WheelRun run)
     {
-        if (_spin is not { } spin) return null;
+        if (run != Current || run.Landed || run.Motion is not { } motion) return;
 
-        var onDone = _onSpinDone;
-        _rotation = Mod(spin.To, 360);
-        _lastWinner = spin.Winner;
-        _lastSpin = spin;
-        _finishedAt = DateTime.UtcNow;
-        _spin = null;
-        _onSpinDone = null;
+        run.Landed = true;
+        _rotation = Mod(motion.To, 360);
+        _lastWinner = motion.Winner;
         SpinFinished?.Invoke();
         RaiseDrawChanged();
-        return onDone == null ? null : () => onDone(spin.Winner);
+    }
+
+
+
+    // its turn: the winner picked by weight (a slice is as wide as its weight), landing somewhere inside its slice (not
+    // on its edge) after a few whole turns
+    protected override void OnRunStarting(WidgetRun started)
+    {
+        if (started is not WheelRun run) return;
+
+        var slices = run.Slices;
+        var pick = Random.Shared.NextDouble() * 360;
+        var winner = slices.Count - 1;
+        for (var i = 0; i < slices.Count; i++)
+            if (pick < slices[i].End)
+            {
+                winner = i;
+                break;
+            }
+
+        var slice = slices[winner];
+        var landing = slice.Start + (slice.End - slice.Start) * (0.15 + 0.7 * Random.Shared.NextDouble());
+        var turns = Math.Max(3, Math.Round(run.SpinSeconds * 1.2));
+        var to = _rotation + turns * 360 + Mod(-landing - _rotation, 360);
+        run.Motion = new(slices, winner, _rotation, to, TimeSpan.FromSeconds(run.SpinSeconds));
+        SpinStarted?.Invoke();
+    }
+
+
+
+    // skipped mid-spin: it rests where it was going to (no winner)
+    protected override void OnRunEnding(WidgetRun ended, RunOutcome outcome)
+    {
+        if (ended is WheelRun { Landed: false, Motion: { } motion }) _rotation = Mod(motion.To, 360);
     }
 
 
@@ -315,7 +349,7 @@ public sealed class WheelWidget : WidgetModel
 
 
     // when, into a spin, each slice edge passes the pointer (the ticks), at most one every minGap
-    public static List<TimeSpan> TickTimes(WheelSpin spin, TimeSpan minGap)
+    public static List<TimeSpan> TickTimes(SpinMotion spin, TimeSpan minGap)
     {
         var times = new List<TimeSpan>();
         var edges = spin.Slices.Select(s => s.Start).ToList();
@@ -345,7 +379,34 @@ public sealed class WheelWidget : WidgetModel
 
 
 
-    private static double Mod(double value, double by) => ((value % by) + by) % by;
+    public static double Mod(double value, double by) => ((value % by) + by) % by;
+
+
+
+    // what's wrong with a spin's changes ("" if nothing)
+    private string Check(WheelChanges changes)
+    {
+        if (changes.Options is { } options && WidgetOptionList.Check(options, "wheel option") is { Length: > 0 } bad) return bad;
+        if (changes.SpinSeconds is { } spin && !(spin >= 1 && spin <= MaxSeconds)) return $"spin time {spin} isn't 1 to {MaxSeconds} seconds";
+        if (changes.ShowSeconds is { } show && !(show >= 0 && show <= MaxSeconds)) return $"winner time {show} isn't 0 to {MaxSeconds} seconds";
+        if (changes.TickVolume is { } tick && !(tick is >= 0 and <= 1)) return $"tick volume {tick} isn't 0 to 1";
+        if (changes.WinVolume is { } win && !(win is >= 0 and <= 1)) return $"win volume {win} isn't 0 to 1";
+        return "";
+    }
+
+
+
+    private void Apply(WheelChanges changes)
+    {
+        if (changes.Options is { } options) _options.Replace(options);
+        if (changes.SpinSeconds is { } spin) TrySetSpinSeconds(spin);
+        if (changes.ShowSeconds is { } show) TrySetShowSeconds(show);
+        if (changes.TickSound is { } tickSound) SetTickSound(tickSound);
+        if (changes.WinSound is { } winSound) SetWinSound(winSound);
+        if (changes.TickVolume is { } tick) TrySetTickVolume(tick);
+        if (changes.WinVolume is { } win) TrySetWinVolume(win);
+        if (changes.OutputDevice is { } device) SetOutputDevice(device);
+    }
 
 
 
@@ -412,8 +473,7 @@ public sealed class WheelWidget : WidgetModel
 
     public override void Dispose()
     {
-        _spin = null;
-        _onSpinDone = null;
+        base.Dispose();
         _options.Changed -= OnOptionsChanged;
         _options.Dispose();
     }

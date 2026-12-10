@@ -212,6 +212,9 @@ public sealed record ChatMessage(IReadOnlyDictionary<string, string> Parameters)
     /// <summary>The whole message.</summary>
     public string Text => Get("message");
 
+    /// <summary>Whether it was the chatter's first message this stream (since it went live, or since the app started).</summary>
+    public bool IsFirstMessage => Get("isFirstMessage") == "true";
+
     private string Get(string name) => Parameters.TryGetValue(name, out var value) ? value : "";
 }
 
@@ -231,8 +234,9 @@ public sealed record TwitchLiveStream(int Viewers, DateTime StartedAt)
 
 
 
-/// <summary>A Twitch account.</summary>
-public sealed record TwitchUser(string Id, string Login, string DisplayName, DateTime CreatedAt, string Description);
+/// <summary>A Twitch account. ProfileImageUrl is their profile picture (a link to Twitch's copy, 300 × 300; "" if
+/// Twitch didn't give one).</summary>
+public sealed record TwitchUser(string Id, string Login, string DisplayName, DateTime CreatedAt, string Description, string ProfileImageUrl);
 
 
 

@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using NAudio.Wave;
 using StreamAssist.Components.Audio.Background;
 using StreamAssist.Components.Input.Background;
+using StreamAssist.Components.OBS.Background;
 using StreamAssist.Components.Theme.Model;
 using StreamAssist.Components.OutputConsole.Model;
 using StreamAssist.Components.Widgets.Model;
@@ -22,14 +23,16 @@ namespace StreamAssist.Components.Widgets.Background;
 
 
 // runs the widgets: the server their pages come from (started once at startup, or on Start / Retry on the Connections
-// tab, a failure logged once), what each page is told to draw (everything when it connects, then each change), each
-// Mic Bounce's level from its microphone box (50 times a second), and each spin's timing: the ticks as slices pass the
-// pointer, the win sound when it stops, then FinishSpin; and each plinko board's physics (stepped 50 times a second while
-// it has balls, which are sent to its pages each time), its pin sounds and a finished drop's win sound. Sounds play through the app (the
-// widget's output device), not OBS; and each clip's length (it's ended then, the next queued one plays; its sound is
-// the page's, so OBS's), and the clips a clip box's Play Clip asks for; and each image party's items (moved 50 times a
-// second, sent to its pages each time), their shapes (an image's read from its file, a video's told by its page). Only the config in use's widgets are drawn; a spin that started carries on to its
-// end whatever happens to the tab
+// tab, a failure logged once), what each page is told to draw (everything when it connects, then each change), and the
+// run each queue widget has going: a spin's timing (the ticks as slices pass the pointer, the win sound when it stops,
+// Land, then Finish once its winner has shown), a plinko drop's physics (stepped 50 times a second, sent to its pages
+// each time) and its pin and win sounds, a clip's length (it's finished then, the next queued one plays; its sound is
+// the page's, so OBS's), an alert's length (its video's when it stretches to it) and its sound, started with the
+// picture and faded with it. Each Mic Bounce's level from its microphone box (50 times a second); each image party's
+// items (moved 50 times a second, sent to its pages each time) and their shapes (read from their files). Sounds play
+// through the app (the widget's output device), not OBS. Only the config in use's widgets run: a widget that stops
+// being in use (removed, another config picked) ends what it had queued. Each time OBS connects (at startup, Connect,
+// Retry), its browser sources showing a widget are reloaded: one OBS loaded before the app served it stays empty
 public sealed class WidgetManager : IDisposable
 {
     // constants
@@ -38,6 +41,7 @@ public sealed class WidgetManager : IDisposable
 
     private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan MinTickGap = TimeSpan.FromMilliseconds(45); // faster than this, ticks are skipped
+    private static readonly TimeSpan PausedPoll = TimeSpan.FromMilliseconds(50); // a paused run's timing looks again this often
 
 
 
@@ -48,12 +52,14 @@ public sealed class WidgetManager : IDisposable
     private readonly WidgetsComponentModel _model;
     private readonly ThemeComponentModel? _theme; // its WheelMinTextSize goes to the wheels' pages
     private readonly MicrophoneManager? _microphones; // listens to the inputs (none in the tests)
+    private readonly ObsManager? _obs; // reloads the widgets' browser sources when it connects (none in the tests)
+    private bool _wasObsConnected;
     private readonly WidgetServer _server;
     private readonly DispatcherTimer _timer;
     private readonly Stopwatch _clock;
-    private readonly Dictionary<WheelWidget, CancellationTokenSource> _spins;
-    private readonly Dictionary<PlinkoWidget, PlinkoSounds> _plinkos; // the boards with balls on them, and their sounds
-    private readonly Dictionary<ClipWidget, CancellationTokenSource> _clips; // the clips playing, timed
+    private readonly Dictionary<WidgetRun, CancellationTokenSource> _timings; // spins, clips and alerts running, timed
+    private readonly Dictionary<PlinkoWidget, PlinkoSounds> _plinkos; // the boards with a drop running, and their sounds
+    private readonly Dictionary<AlertRun, SoundPlayback> _alertSounds; // the alerts' sounds playing
     private WidgetsConfigModel? _config; // the one listened to
     private readonly List<WidgetModel> _widgets; // its widgets, listened to
     private TimeSpan _lastTick;
@@ -81,16 +87,18 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    public WidgetManager(WidgetsComponentModel model, MicrophoneManager? microphones, ThemeComponentModel? theme = null)
+    public WidgetManager(WidgetsComponentModel model, MicrophoneManager? microphones, ThemeComponentModel? theme = null, ObsManager? obs = null)
     {
         _model = model;
         _theme = theme;
         _microphones = microphones;
+        _obs = obs;
+        _wasObsConnected = obs?.IsConnected ?? false;
         _server = new(_ => WidgetPage.Html, ReadAsset);
         _clock = Stopwatch.StartNew();
-        _spins = [];
+        _timings = [];
         _plinkos = [];
-        _clips = [];
+        _alertSounds = [];
         _widgets = [];
         Status = ConnectionStatus.NotConnected;
         StatusMessage = "Not running";
@@ -100,6 +108,7 @@ public sealed class WidgetManager : IDisposable
         _server.Joined += OnPageJoined;
         _server.Received += OnPageMessage;
         if (_theme != null) _theme.ValueChanged += OnThemeValueChanged;
+        if (_obs != null) _obs.StatusChanged += OnObsStatusChanged;
 
         _timer = new DispatcherTimer { Interval = Tick };
         _timer.Tick += OnTick;
@@ -121,6 +130,12 @@ public sealed class WidgetManager : IDisposable
 
 
 
+    // whether an address is one of this server's widgets (as UrlOf gives it, or with localhost)
+    public static bool IsWidgetUrl(int port, string url) =>
+        new[] { "127.0.0.1", "localhost" }.Any(host => url.Trim().StartsWith($"http://{host}:{port}/widget/", StringComparison.OrdinalIgnoreCase));
+
+
+
     // the server
 
 
@@ -135,6 +150,21 @@ public sealed class WidgetManager : IDisposable
 
         SetStatus(ConnectionStatus.Failed, Capitalize(error));
         AppLog.WriteError($"can't start widget server ({error})");
+    }
+
+
+
+    // OBS just connected: its widget sources may have tried to load before the server was up (silent when it works;
+    // the Refresh Widgets button / Widgets.RefreshInObsAsync do the same by hand)
+    private void OnObsStatusChanged()
+    {
+        var connected = _obs!.IsConnected;
+        if (connected && !_wasObsConnected && Status == ConnectionStatus.Connected)
+        {
+            var port = _model.Port;
+            _ = _obs.TryRefreshBrowserSourcesAsync("refresh widgets in obs", url => IsWidgetUrl(port, url));
+        }
+        _wasObsConnected = connected;
     }
 
 
@@ -162,7 +192,7 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    // a page told us something (on the server's thread): an image party's video's shape, once it has loaded
+    // a page told us something (on the server's thread): an image party's image's shape, once it has loaded
     private void OnPageMessage(string name, string json) => Dispatcher.UIThread.Post(() =>
     {
         try
@@ -192,6 +222,10 @@ public sealed class WidgetManager : IDisposable
                 ".gif" => "image/gif",
                 ".webp" => "image/webp",
                 ".svg" => "image/svg+xml",
+                ".mp4" or ".m4v" => "video/mp4",
+                ".webm" => "video/webm",
+                ".mov" => "video/quicktime",
+                ".ogv" => "video/ogg",
                 _ => "application/octet-stream",
             };
             return (File.ReadAllBytes(full), type);
@@ -249,17 +283,17 @@ public sealed class WidgetManager : IDisposable
                 state["slices"] = SlicesJson(WheelWidget.Slices(wheel.FilledOptions));
                 state["rotation"] = wheel.Rotation;
                 state["minTextSize"] = WheelMinTextSize();
-                state["spin"] = wheel.Spin is { } spin ? SpinJson(wheel, spin) : null;
+                state["spin"] = wheel.Spinning is { Landed: false, Motion: not null } spinning ? SpinJson(spinning) : null;
 
-                // a winner still showing (a page opened, or OBS reloaded it, after the spin stopped)
-                var shown = (DateTime.UtcNow - wheel.FinishedAt).TotalMilliseconds;
-                if (wheel.LastSpin is { } last && wheel.Spin == null && shown < wheel.ShowSeconds * 1000)
+                // a winner showing (a page opened, or OBS reloaded it, after the spin stopped)
+                if (wheel.Spinning is { Landed: true, Motion: { } last } landed)
                     state["showing"] = new JsonObject
                     {
                         ["slices"] = SlicesJson(last.Slices),
                         ["winnerIndex"] = last.WinnerIndex,
-                        ["elapsedMs"] = shown,
-                        ["showMs"] = wheel.ShowSeconds * 1000,
+                        ["elapsedMs"] = landed.ShownFor.TotalMilliseconds,
+                        ["showMs"] = landed.ShowSeconds * 1000,
+                        ["paused"] = landed.IsPaused,
                     };
                 break;
 
@@ -286,12 +320,16 @@ public sealed class WidgetManager : IDisposable
             case ImagePartyWidget party:
                 state["canvas"] = new JsonArray(party.CanvasWidth, party.CanvasHeight);
                 state["items"] = new JsonArray([.. party.Frame().Select(i => (JsonNode)new JsonObject
-                    { ["id"] = i.Id, ["url"] = AssetUrl(i.Path), ["video"] = i.IsVideo, ["muted"] = i.Muted, ["w"] = i.Width, ["h"] = i.Height })]);
+                    { ["id"] = i.Id, ["url"] = AssetUrl(i.Path), ["w"] = i.Width, ["h"] = i.Height })]);
                 state["frame"] = PartyJson(party);
                 break;
 
             case ClipWidget clip:
-                state["clip"] = clip.Playing is { } play ? new JsonObject { ["id"] = play.Clip.Id, ["startedAt"] = play.StartedAt.ToString("O") } : null;
+                state["clip"] = clip.Playing is { } play ? new JsonObject { ["id"] = play.Clip.Id, ["run"] = play.Id } : null;
+                break;
+
+            case AlertWidget alert:
+                state["alert"] = alert.Showing is { } shown ? AlertJson(shown) : null;
                 break;
         }
         return state;
@@ -320,17 +358,46 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    private static JsonObject SpinJson(WheelWidget wheel, WheelSpin spin) => new()
+    private static JsonObject SpinJson(WheelRun run)
     {
-        ["type"] = "spin",
-        ["from"] = spin.From,
-        ["to"] = spin.To,
-        ["lengthMs"] = spin.Length.TotalMilliseconds,
-        ["elapsedMs"] = Math.Max(0, (DateTime.UtcNow - spin.StartedAt).TotalMilliseconds),
-        ["slices"] = SlicesJson(spin.Slices),
-        ["winnerIndex"] = spin.WinnerIndex,
-        ["showMs"] = wheel.ShowSeconds * 1000,
-    };
+        var spin = run.Motion!;
+        return new()
+        {
+            ["type"] = "spin",
+            ["from"] = spin.From,
+            ["to"] = spin.To,
+            ["lengthMs"] = spin.Length.TotalMilliseconds,
+            ["elapsedMs"] = run.Elapsed.TotalMilliseconds,
+            ["paused"] = run.IsPaused, // frozen there until it's sent again
+            ["slices"] = SlicesJson(spin.Slices),
+            ["winnerIndex"] = spin.WinnerIndex,
+            ["showMs"] = run.ShowSeconds * 1000,
+        };
+    }
+
+
+
+    // an alert showing: what it shows, how, and when it starts (the page's clock and the app's are the PC's, so the
+    // picture and the app's sound start together). Paused: where it's stopped (sent again with a later start once it's resumed)
+    private static JsonObject AlertJson(AlertRun run)
+    {
+        var (fadeIn, fadeOut) = run.Fades();
+        return new()
+        {
+            ["run"] = run.Id,
+            ["url"] = AssetUrl(run.File),
+            ["video"] = run.IsVideo,
+            ["text"] = run.Text,
+            ["fontSize"] = run.FontSize,
+            ["color"] = run.TextColor,
+            ["mediaWidth"] = run.MediaWidth,
+            ["lengthMs"] = run.Length * 1000,
+            ["fadeInMs"] = fadeIn * 1000,
+            ["fadeOutMs"] = fadeOut * 1000,
+            ["startAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - (long)(run.Position * 1000),
+            ["pausedMs"] = run.IsPaused ? run.Position * 1000 : null,
+        };
+    }
 
 
 
@@ -402,7 +469,6 @@ public sealed class WidgetManager : IDisposable
     private void OnWidgetRemoved(WidgetModel widget)
     {
         Forget(widget);
-        if (widget is WheelWidget wheel && _spins.Remove(wheel, out var spin)) spin.Cancel(); // nothing left to finish
         SendState(widget.Name);
     }
 
@@ -414,18 +480,19 @@ public sealed class WidgetManager : IDisposable
         widget.SettingsChanged += OnSettingsChanged;
         widget.NameChanged += OnNameChanged;
         if (widget is MicBounceWidget bounce) bounce.LiveChanged += OnLiveChanged;
-        if (widget is WheelWidget wheel) wheel.SpinStarted += OnSpinStarted;
-        if (widget is PlinkoWidget plinko) plinko.DropStarted += OnDropStarted;
+        if (widget is QueueWidget queue)
+        {
+            queue.RunStarted += OnRunStarted;
+            queue.RunEnded += OnRunEnded;
+            queue.PausedChanged += OnPausedChanged;
+        }
         if (widget is ImagePartyWidget party)
         {
             party.ItemsChanged += OnPartyItemsChanged;
             ReadShapes(party);
         }
-        if (widget is ClipWidget clip)
-        {
-            clip.PlayStarted += OnClipStarted;
-            clip.ClipRequested += OnClipRequested;
-        }
+        if (widget is ClipWidget clip) clip.ClipRequested += OnClipRequested;
+        if (widget is QueueWidget { Current: { } running }) OnRunStarted(running); // one that started before it was listened to
     }
 
 
@@ -436,18 +503,16 @@ public sealed class WidgetManager : IDisposable
         widget.SettingsChanged -= OnSettingsChanged;
         widget.NameChanged -= OnNameChanged;
         if (widget is MicBounceWidget bounce) bounce.LiveChanged -= OnLiveChanged;
-        if (widget is WheelWidget wheel) wheel.SpinStarted -= OnSpinStarted;
-        if (widget is PlinkoWidget plinko)
-        {
-            plinko.DropStarted -= OnDropStarted;
-            _plinkos.Remove(plinko);
-        }
         if (widget is ImagePartyWidget party) party.ItemsChanged -= OnPartyItemsChanged;
-        if (widget is ClipWidget clip)
+        if (widget is ClipWidget clip) clip.ClipRequested -= OnClipRequested;
+        if (widget is QueueWidget queue)
         {
-            clip.PlayStarted -= OnClipStarted;
-            clip.ClipRequested -= OnClipRequested;
-            if (_clips.Remove(clip, out var timing)) timing.Cancel(); // nothing left to end
+            queue.RunStarted -= OnRunStarted;
+            queue.RunEnded -= OnRunEnded;
+            queue.PausedChanged -= OnPausedChanged;
+            if (queue.Current is { } running) StopTiming(running);
+            if (queue is PlinkoWidget plinko) _plinkos.Remove(plinko);
+            queue.Clear(); // nothing drives it any more: what it had ends (so nothing waits on it for ever)
         }
     }
 
@@ -502,7 +567,7 @@ public sealed class WidgetManager : IDisposable
 
     private void StepParties(double seconds)
     {
-        foreach (var party in _widgets.OfType<ImagePartyWidget>().Where(p => !p.IsDisabled && p.FilledItems.Count > 0).ToList())
+        foreach (var party in _widgets.OfType<ImagePartyWidget>().Where(p => !p.IsDisabled && p.Items.Count > 0).ToList())
         {
             party.Step(seconds);
             _server.Send(party.Name, PartyJson(party).ToJsonString());
@@ -518,12 +583,12 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    // each image's shape from its file (once per path; a video's comes from its page, a missing file stays square)
+    // each image's shape from its file (once per path; a missing file stays square)
     private readonly Dictionary<string, double?> _shapes = [];
 
     private void ReadShapes(ImagePartyWidget party)
     {
-        foreach (var item in party.FilledItems.Where(i => !i.IsVideo))
+        foreach (var item in party.Items)
         {
             if (!_shapes.TryGetValue(item.Path, out var aspect))
             {
@@ -548,67 +613,124 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    // wheel: timing a spin
+    // queues: the run each one has going
 
 
 
-    private void OnSpinStarted()
+    // a run started (or was there when its widget was listened to): its widget's pages are told, and it's timed
+    private void OnRunStarted(WidgetRun run)
     {
-        foreach (var wheel in _widgets.OfType<WheelWidget>().Where(w => w.Spin != null && !_spins.ContainsKey(w)).ToList())
+        switch (run)
         {
-            var spin = wheel.Spin!;
-            _server.Send(wheel.Name, SpinJson(wheel, spin).ToJsonString());
+            case WheelRun spin when Owner(run) is WheelWidget wheel:
+                _server.Send(wheel.Name, SpinJson(spin).ToJsonString());
+                Time(run, ct => RunSpinAsync(wheel, spin, ct));
+                break;
 
-            var cancel = new CancellationTokenSource();
-            _spins[wheel] = cancel;
-            _ = RunSpinAsync(wheel, spin, cancel.Token);
+            case PlinkoRun drop when Owner(run) is PlinkoWidget plinko:
+                var setup = drop.Setup;
+                var (pin, win) = Sounds($"plinko '{plinko.Name}'", setup.OutputDevice, (setup.Pin.Path, setup.Pin.Volume, "pin"), (setup.Win.Path, setup.Win.Volume, "win"));
+                _plinkos[plinko] = new(pin, win);
+                SendState(plinko.Name);
+                break;
+
+            case ClipRun clip when Owner(run) is ClipWidget widget:
+                Time(run, ct => RunClipAsync(widget, clip, ct));
+                break;
+
+            case AlertRun alert when Owner(run) is AlertWidget widget:
+                Time(run, ct => RunAlertAsync(widget, alert, ct));
+                break;
         }
     }
 
 
 
-    // ticks as each slice passes, the win sound once it stops (the wheel finishes, showing its winner), then once the
-    // winner has shown for its time, Spin Wheel's When Done
-    private async Task RunSpinAsync(WheelWidget wheel, WheelSpin spin, CancellationToken ct)
+    // a widget paused or resumed: its running one's sound stops or goes on, its pages freeze or go on from there (a spin,
+    // an alert; a plinko board just isn't stepped, a clip plays on)
+    private void OnPausedChanged()
+    {
+        foreach (var (run, sound) in _alertSounds)
+        {
+            if (run.IsPaused) sound.Pause();
+            else sound.Resume();
+        }
+        SendAllStates();
+    }
+
+
+
+    // waits until a run's clock gets to that point (its clock stops while its widget is paused, so this waits longer)
+    private static async Task WaitUntilAsync(WidgetRun run, TimeSpan at, CancellationToken ct)
+    {
+        for (var left = at - run.Elapsed; left > TimeSpan.Zero; left = at - run.Elapsed)
+            await Task.Delay(run.IsPaused ? PausedPoll : left, ct);
+    }
+
+
+
+    // it ended (finished, skipped, removed with its widget): its timing and sound stop
+    private void OnRunEnded(WidgetRun run, Scripting.RunOutcome outcome) => StopTiming(run);
+
+
+
+    private void StopTiming(WidgetRun run)
+    {
+        if (_timings.Remove(run, out var timing)) timing.Cancel();
+        if (run is AlertRun alert && _alertSounds.Remove(alert, out var sound)) sound.Stop();
+    }
+
+
+
+    private void Time(WidgetRun run, Func<CancellationToken, Task> timing)
+    {
+        var cancel = new CancellationTokenSource();
+        _timings[run] = cancel;
+        _ = timing(cancel.Token);
+    }
+
+
+
+    // the queue widget a run is running on
+    private QueueWidget? Owner(WidgetRun run) => _widgets.OfType<QueueWidget>().FirstOrDefault(w => w.Current == run);
+
+
+
+    // wheel: ticks as each slice passes, the win sound once it stops (it lands, showing its winner), then once the
+    // winner has shown for its time it's finished
+
+
+
+    private async Task RunSpinAsync(WheelWidget wheel, WheelRun run, CancellationToken ct)
     {
         try
         {
-            var sounds = SoundsFor(wheel);
-            var started = Stopwatch.StartNew();
+            var spin = run.Motion!;
+            var (tick, win) = Sounds($"wheel '{wheel.Name}'", run.OutputDevice, (run.Tick.Path, run.Tick.Volume, "tick"), (run.Win.Path, run.Win.Volume, "win"));
 
             foreach (var at in WheelWidget.TickTimes(spin, MinTickGap))
             {
-                var wait = at - started.Elapsed;
-                if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
-                sounds.Tick?.Invoke();
+                await WaitUntilAsync(run, at, ct);
+                tick?.Invoke();
             }
 
-            var left = spin.Length - started.Elapsed;
-            if (left > TimeSpan.Zero) await Task.Delay(left, ct);
-
-            sounds.Win?.Invoke();
-            _spins.Remove(wheel);
-            var done = wheel.FinishSpin();
-
-            if (done == null) return;
-            if (wheel.ShowSeconds > 0) await Task.Delay(TimeSpan.FromSeconds(wheel.ShowSeconds), ct);
-            done();
+            await WaitUntilAsync(run, spin.Length, ct);
+            win?.Invoke();
+            wheel.Land(run);
+            await WaitUntilAsync(run, spin.Length + TimeSpan.FromSeconds(run.ShowSeconds), ct);
+            _timings.Remove(run);
+            wheel.Finish(run);
         }
         catch (OperationCanceledException)
         {
-            // the wheel was removed, or the app is closing
+            // skipped, the wheel stopped being in use, or the app is closing
         }
     }
-
-
-
-    // how this spin plays its sounds: checked once (a missing file or device is said once, then that sound is left out)
-    private static (Action? Tick, Action? Win) SoundsFor(WheelWidget wheel) =>
-        Sounds($"wheel '{wheel.Name}'", wheel.OutputDevice, (wheel.TickSound, wheel.TickVolume, "tick"), (wheel.WinSound, wheel.WinVolume, "win"));
 
 
 
     // a widget's two sounds (empty paths: the built-in tick and chime), each null if it's silent or can't play
+    // (checked once: a missing file or device is said once, then that sound is left out)
     private static (Action? Tick, Action? Win) Sounds(string who, string device, (string Path, double Volume, string What) tick, (string Path, double Volume, string What) win)
     {
         if ((tick.Volume > 0 || win.Volume > 0) && !AudioHelper.TryGetDeviceByString(device, out _)) return (null, null);
@@ -631,11 +753,11 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    // plinko: stepping the boards with balls on them
+    // plinko: stepping the boards with a drop running
 
 
 
-    // a board's sounds (checked when a drop starts), and when a pin tick last played (at most once every MinTickGap, so
+    // a drop's sounds (checked when it starts), and when a pin tick last played (at most once every MinTickGap, so
     // many balls aren't a wall of noise)
     private sealed class PlinkoSounds(Action? pin, Action? win)
     {
@@ -646,23 +768,13 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    private void OnDropStarted()
-    {
-        foreach (var plinko in _widgets.OfType<PlinkoWidget>().Where(p => p.IsBusy && !_plinkos.ContainsKey(p)).ToList())
-        {
-            var (pin, win) = Sounds($"plinko '{plinko.Name}'", plinko.OutputDevice, (plinko.PinSound, plinko.PinVolume, "pin"), (plinko.WinSound, plinko.WinVolume, "win"));
-            _plinkos[plinko] = new(pin, win);
-        }
-    }
-
-
-
-    // each busy board moves on, its pages get the balls; once there's nothing left they get that once more, and it's let go
+    // each running drop moves on, its pages get the balls; once it's done they get that once more, and it's let go
     private void StepPlinkos(double seconds)
     {
         var now = _clock.Elapsed;
         foreach (var (plinko, sounds) in _plinkos.ToList())
         {
+            if (plinko.IsPaused) continue; // its balls stay where they are
             var (pins, wins) = plinko.Step(seconds);
             if (pins > 0 && sounds.Pin != null && (sounds.LastPin is not { } pin || now - pin >= MinTickGap))
             {
@@ -678,25 +790,12 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    // clips: ending each one after its length
+    // clips: each one finished after its length
 
 
 
-    private void OnClipStarted()
-    {
-        foreach (var clip in _widgets.OfType<ClipWidget>().Where(c => c.Playing != null).ToList())
-        {
-            if (_clips.Remove(clip, out var old)) old.Cancel(); // one stopped early: its timing goes
-            var cancel = new CancellationTokenSource();
-            _clips[clip] = cancel;
-            _ = RunClipAsync(clip, clip.Playing!, cancel.Token);
-        }
-    }
-
-
-
-    // a clip box's Play Clip: a random clip of that channel (asked of Twitch, so on its own), then played or queued.
-    // Twitch not reached: the chatbot said why; none that fit: said here (a channel was named that has none)
+    // a clip box's Add to Queue: a random clip of that channel (asked of Twitch, so on its own), then queued. Twitch not
+    // reached: the chatbot said why; none that fit: said here (a channel was named that has none)
     private async void OnClipRequested(ClipWidget clip, string channel)
     {
         if (GlobalContext.ChatbotManager is not { } chatbot)
@@ -712,26 +811,108 @@ public sealed class WidgetManager : IDisposable
             AppLog.WriteError($"can't play a clip on '{clip.Name}', '{name}' has no clips{(clip.MaxClipSeconds is { } max ? $" up to {max} s" : "")}");
             return;
         }
-        clip.TryPlay(picked, null);
+        clip.TryQueueClip(picked, "");
     }
 
 
 
-    // the clip shows for its length, plus a moment for Twitch's player to load, then it's ended (the next queued one
-    // plays) and Play Clip's When Done runs (only if it's still that clip: one skipped or stopped ran its own)
-    private async Task RunClipAsync(ClipWidget clip, ClipPlay play, CancellationToken ct)
+    // the clip shows for its length, plus a moment for Twitch's player to load, then it's finished (the next one plays)
+    private async Task RunClipAsync(ClipWidget clip, ClipRun run, CancellationToken ct)
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(play.Clip.Seconds + ClipWidget.LoadSeconds), ct);
-            if (_clips.TryGetValue(clip, out var current) && current.Token == ct) _clips.Remove(clip);
-            clip.FinishPlay(play)?.Invoke();
+            await Task.Delay(TimeSpan.FromSeconds(run.Clip.Seconds + ClipWidget.LoadSeconds), ct);
+            _timings.Remove(run);
+            clip.Finish(run);
         }
         catch (OperationCanceledException)
         {
-            // the widget was removed, another clip started, or the app is closing
+            // skipped, the widget stopped being in use, or the app is closing
         }
     }
+
+
+
+    // alerts: its length (its video's if it stretches to it), its sound started with the picture, then finished
+
+
+
+    private async Task RunAlertAsync(AlertWidget widget, AlertRun run, CancellationToken ct)
+    {
+        SoundPlayback? waiting = null; // opened, not started yet: freed if the alert ends before it shows
+        try
+        {
+            var full = Resolve(run.File);
+            if (run.StretchToVideo && run.IsVideo && full != null)
+            {
+                var length = await Task.Run(() => AlertMedia.LengthOf(full), ct);
+                if (length is { } seconds) widget.SetLength(run, seconds);
+                else AppLog.WriteWarning($"alert '{widget.Name}' can't read the length of '{run.File}', showing it for {run.Seconds:0.##} s");
+            }
+            SendState(widget.Name);
+
+            waiting = await Task.Run(() => OpenAlertSound(widget, run, full), ct);
+            var showsAt = TimeSpan.FromSeconds(AlertWidget.LeadSeconds);
+            await WaitUntilAsync(run, showsAt, ct);
+            ct.ThrowIfCancellationRequested();
+            if (waiting is { } sound)
+            {
+                waiting = null;
+                _alertSounds[run] = sound;
+                sound.Start(() => _alertSounds.Remove(run));
+            }
+
+            await WaitUntilAsync(run, showsAt + TimeSpan.FromSeconds(run.Length), ct);
+            _timings.Remove(run);
+            widget.Finish(run);
+        }
+        catch (OperationCanceledException)
+        {
+            // skipped, the widget stopped being in use, or the app is closing
+            waiting?.Stop();
+        }
+    }
+
+
+
+    // its Sound file, or its video's own sound, faded with it (null for none; one that can't play is logged)
+    private static SoundPlayback? OpenAlertSound(AlertWidget widget, AlertRun run, string? video)
+    {
+        if (run.Volume <= 0) return null;
+
+        WaveStream? wave = null;
+        if (run.Sound != "")
+        {
+            if (Resolve(run.Sound) is not { } full)
+            {
+                AppLog.WriteError($"alert '{widget.Name}' can't play its sound '{run.Sound}' (no such file)");
+                return null;
+            }
+            try
+            {
+                wave = new AudioFileReader(full);
+            }
+            catch (Exception)
+            {
+                AppLog.WriteError($"alert '{widget.Name}' can't play its sound '{run.Sound}'");
+                return null;
+            }
+        }
+        else if (run.IsVideo && video != null)
+        {
+            var (opened, error) = AlertMedia.OpenVideoSound(video);
+            if (error != "") AppLog.WriteError($"alert '{widget.Name}' can't play the sound of '{run.File}' ({error})");
+            wave = opened;
+        }
+
+        return wave == null ? null : AudioHelper.TryOpenSamples(new AlertFade(wave.ToSampleProvider(), run, (float)run.Volume), wave, run.OutputDevice);
+    }
+
+
+
+    // a path inside Assets/ as the file on the PC, null if it isn't there
+    private static string? Resolve(string path) =>
+        path.Trim() != "" && AppPaths.TryResolveAsset(path, out var full, out _) && File.Exists(full) ? full : null;
 
 
 
@@ -750,6 +931,7 @@ public sealed class WidgetManager : IDisposable
         _model.ServerChanged -= OnServerChanged;
         _model.Configs.ListChanged -= OnConfigsChanged;
         if (_theme != null) _theme.ValueChanged -= OnThemeValueChanged;
+        if (_obs != null) _obs.StatusChanged -= OnObsStatusChanged;
         _server.Joined -= OnPageJoined;
         _server.Received -= OnPageMessage;
         if (_config != null)
@@ -758,10 +940,10 @@ public sealed class WidgetManager : IDisposable
             _config.WidgetRemoved -= OnWidgetRemoved;
         }
         foreach (var widget in _widgets.ToList()) Forget(widget);
-        foreach (var spin in _spins.Values) spin.Cancel();
-        _spins.Clear();
-        foreach (var timing in _clips.Values) timing.Cancel();
-        _clips.Clear();
+        foreach (var timing in _timings.Values) timing.Cancel();
+        _timings.Clear();
+        foreach (var sound in _alertSounds.Values.ToList()) sound.Stop();
+        _alertSounds.Clear();
         if (_microphones != null) _microphones.ExtraInputs = null;
         _server.Dispose();
     }

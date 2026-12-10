@@ -86,6 +86,36 @@
 
                 <Border Classes="Divider"/>
 
+                <!-- discord: your app on discord.com/developers (hidden like twitch's, its Redirects need the one shown) for
+                     mute / deafen through the Discord app; the webhook posts in one channel and doesn't need the connection -->
+
+                <StackPanel Spacing="{DynamicResource LargeVerticalGap}" Margin="{s:Gap PadSides}">
+                    <TextBlock Classes="Title UnderLine" Text="Discord"/>
+
+                    <StackPanel Spacing="{DynamicResource SmallVerticalGap}">
+                        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBlock Classes="Label" Text="Client ID" Width="100"/>
+                            <TextBox Text="{Binding DiscordClientIdInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PasswordChar="●" Classes="revealPasswordButton" PlaceholderText="From discord.com/developers"/>
+                            <TextBlock Classes="Label" Text="Client Secret"/>
+                            <TextBox Text="{Binding DiscordClientSecretInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PasswordChar="●" Classes="revealPasswordButton" PlaceholderText="From discord.com/developers"/>
+                            <TextBlock Classes="Label" Text="Redirect URI"/>
+                            <SelectableTextBlock Classes="Description" Text="{Binding DiscordRedirectUri}" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <ContentControl Content="{Binding Discord}"/>
+
+                        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBlock Classes="Label" Text="Webhook" Width="100"/>
+                            <TextBox Text="{Binding DiscordWebhookInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PasswordChar="●" Classes="revealPasswordButton Commit" PlaceholderText="Channel settings > Integrations > Webhooks"/>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <Border Classes="Divider"/>
+
                 <!-- widgets: the app's own server for the Widgets tab's browser sources (pick a port once and leave it, OBS's
                      sources keep the address) -->
 

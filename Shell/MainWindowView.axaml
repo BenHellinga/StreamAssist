@@ -77,7 +77,20 @@
 
                     <!-- main content -->
 
-                    <ContentControl Grid.Row="0" Content="{Binding ActiveContent}"/>
+                    <!-- every tab opened so far, on top of each other, only the selected one visible: kept so switching
+                         back to one doesn't build its controls again -->
+                    <ItemsControl Grid.Row="0" ItemsSource="{Binding MainPages.Pages}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <Panel/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="mvvm:KeptPage">
+                                <ContentControl Content="{Binding Content}" IsVisible="{Binding IsShown}"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
 
                     <GridSplitter Grid.Row="1" Classes="RowSplitter"
                                   IsVisible="{Binding BottomPanel.IsShown}"/>

@@ -11,13 +11,16 @@ using StreamAssist.Components.Widgets.Conditions;
 using StreamAssist.Components.Widgets.Containers;
 using StreamAssist.Components.Widgets.Model;
 using StreamAssist.Components.Widgets.Values;
+using StreamAssist.Components.CSharp.Api;
+using StreamAssist.Scripting;
+using PlinkoMode = StreamAssist.Components.Widgets.Model.PlinkoMode;
 
 namespace StreamAssist.Tests;
 
 
 
-// engine checks: the Widgets tab: wheels (options, weights, spins and their ticks), mic bounce's curve, saving, the
-// widget server and the widget blocks; and the block lists' subgroups
+// engine checks: the Widgets tab: wheels (options, weights, queued spins and their ticks), plinko, clips, alerts, image
+// parties, mic bounce's curve, saving, the widget server, the widget blocks and the C# API; and the block lists' subgroups
 internal static partial class EngineChecks
 {
     // ---- widgets: a wheel's options and spins, mic bounce's curve, saving them ----
@@ -47,29 +50,79 @@ internal static partial class EngineChecks
             var w = new WheelWidget();
             w.TryAddOption("A");
             w.TryAddOption("B", 3);
-            string? done = null;
-            w.TryStartSpin(winner => done = winner, out _);
-            var spin = w.Spin!;
+            RunOutcome? ended = null;
+            var run = w.TryQueueSpin(null, "Test", out _, whenEnds: o => ended = o)!;
+            var spin = run.Motion!;
             var at = ((-spin.To % 360) + 360) % 360;
             var slice = spin.Slices[spin.WinnerIndex];
-            landed &= at > slice.Start && at < slice.End && spin.To > spin.From + 3 * 360;
-            w.FinishSpin()?.Invoke();
-            landed &= done == spin.Winner && !w.IsSpinning && w.LastWinner == spin.Winner;
+            landed &= at > slice.Start && at < slice.End && spin.To > spin.From + 3 * 360 && w.IsSpinning;
+            w.Land(run);
+            landed &= !w.IsSpinning && w.IsRunning && run.Winner == spin.Winner && w.LastWinner == spin.Winner && ended == null;
+            w.Finish(run);
+            landed &= ended == RunOutcome.Finished && !w.IsRunning;
             winners.Add(spin.Winner);
         }
-        Check("wheel: a spin turns a few times and lands inside its winner's slice, then gives the winner", landed && winners.SetEquals(["A", "B"]));
+        Check("wheel: a spin turns a few times and lands inside its winner's slice, shows it, then it's finished", landed && winners.SetEquals(["A", "B"]));
 
+        // the queue: spins wait their turn, each with the wheel as it was when queued
         var busy = new WheelWidget();
         busy.TryAddOption("A");
-        busy.TryStartSpin(null, out _);
-        Check("wheel: spinning again while it spins is quietly nothing, no options is an error",
-            !busy.TryStartSpin(null, out var again) && again == "" && !new WheelWidget().TryStartSpin(null, out var none) && none != "");
+        var outcomes = new List<(string, RunOutcome)>();
+        Action<RunOutcome> Note(string label) => o => outcomes.Add((label, o));
+        var first = busy.TryQueueSpin(null, "First", out _, whenEnds: Note("First"))!;
+        var second = busy.TryQueueSpin(null, "Second", out _, whenEnds: Note("Second"))!;
+        Check("wheel: a spin queued while one runs waits its turn, with its label", busy.Current == first && busy.Waiting.SequenceEqual([second])
+            && second.Label == "Second" && !second.IsRunning && busy.Runs.Count == 2);
+        Check("wheel: no options is an error", new WheelWidget().TryQueueSpin(null, "", out var none) == null && none != "");
 
-        var ticks = WheelWidget.TickTimes(busy.Spin!, TimeSpan.FromMilliseconds(45));
+        var ticks = WheelWidget.TickTimes(first.Motion!, TimeSpan.FromMilliseconds(45));
         Check("wheel: ticks come faster at first and slow down, never closer than the gap", ticks.Count > 3
             && ticks.Zip(ticks.Skip(1)).All(p => p.Second - p.First >= TimeSpan.FromMilliseconds(45))
-            && ticks[^1] - ticks[^2] > ticks[1] - ticks[0] && ticks[^1] <= busy.Spin!.Length);
-        busy.FinishSpin();
+            && ticks[^1] - ticks[^2] > ticks[1] - ticks[0] && ticks[^1] <= first.Motion!.Length);
+
+        var changed = busy.TryQueueSpin(new WheelChanges([new() { Text = "X", Weight = 2 }, new() { Text = "Y" }, new() { Text = "x" }], SpinSeconds: 3), "Changed", out _, whenEnds: Note("Changed"))!;
+        Check("wheel: a spin's changes become the wheel's own (the same text twice once), the spins before it keep theirs", busy.FilledOptions.Select(o => o.Text).SequenceEqual(["X", "Y"])
+            && busy.SpinSeconds == 3 && changed.Slices.Select(sl => sl.Text).SequenceEqual(["X", "Y"]) && second.Slices.Single().Text == "A" && first.Motion!.Slices.Single().Text == "A");
+        var refused = busy.TryQueueSpin(new WheelChanges([new() { Text = "Z" }], SpinSeconds: 0.5), "", out var badChange);
+        Check("wheel: a bad change refuses the spin and changes nothing", refused == null && badChange.Contains("spin time") && busy.FilledOptions.Count == 2 && busy.Waiting.Count == 2);
+
+        busy.Land(first);
+        busy.Finish(first);
+        var secondRuns = busy.Current == second && second.IsRunning;
+        busy.Finish(first); // an old timing ends nothing
+        busy.Skip();
+        var thirdRuns = busy.Current == changed;
+        var last = busy.TryQueueSpin(null, "Last", out _, whenEnds: Note("Last"))!;
+        var removed = busy.TryQueueSpin(null, "Removed", out _, whenEnds: Note("Removed"))!;
+        busy.TryRemove(removed);
+        busy.Clear();
+        Check("wheel: finished, skipped, taken out and cleared spins each say how they ended, the next one starting each time", secondRuns && thirdRuns
+            && outcomes.SequenceEqual([("First", RunOutcome.Finished), ("Second", RunOutcome.Skipped), ("Removed", RunOutcome.Removed), ("Last", RunOutcome.Removed), ("Changed", RunOutcome.Skipped)])
+            && !busy.IsRunning && busy.Runs.Count == 0 && last.StartedAt == null);
+
+        // paused: the running one's clock stops and nothing new starts (not after a skip either) until it's resumed
+        var pausedRun = busy.TryQueueSpin(null, "Held", out _)!;
+        var behind = busy.TryQueueSpin(null, "Behind", out _)!;
+        busy.SetIsPaused(true);
+        var frozen = pausedRun.Elapsed;
+        System.Threading.Thread.Sleep(30);
+        var stopped = pausedRun.IsPaused && pausedRun.Elapsed == frozen && busy.IsPaused;
+        busy.Skip();
+        var holds = busy.Current == null && busy.Waiting.SequenceEqual([behind]) && !behind.IsRunning;
+        var queuedPaused = busy.TryQueueSpin(null, "Queued while paused", out _)!;
+        holds &= busy.Current == null && busy.Waiting.Count == 2;
+        busy.SetIsPaused(false);
+        Check("wheel: paused, the running spin's clock stops and the next waits, even after a skip; resumed, the next starts",
+            stopped && holds && busy.Current == behind && !behind.IsPaused && !busy.IsPaused && !queuedPaused.IsRunning);
+        busy.Clear();
+        Check("clip: pausing holds its queue only (Twitch's player plays on)", !new ClipWidget().PausesRuns && new AlertWidget().PausesRuns);
+
+        busy.TryQueueSpin(null, "A", out _, whenEnds: Note("Off1"));
+        busy.TryQueueSpin(null, "B", out _, whenEnds: Note("Off2"));
+        busy.SetIsDisabled(true);
+        Check("wheel: turned off, what it had ends and it takes nothing new (quietly)", busy.Runs.Count == 0 && outcomes[^2..].SequenceEqual([("Off2", RunOutcome.Removed), ("Off1", RunOutcome.Skipped)])
+            && busy.TryQueueSpin(null, "", out var offError) == null && offError == "");
+        busy.Dispose();
 
         wheel.TryRemoveOption("SQUATS");
         Check("wheel: remove by text (case ignored), unknown is an error", wheel.FilledOptions.Count == 1 && !wheel.TryRemoveOption("nope"));
@@ -136,10 +189,9 @@ internal static partial class EngineChecks
             && board.Pins().Where(p => p.Y == 4).Max(p => p.X) == PlinkoBoard.WallX(4));
 
         var each = new List<(string Bucket, int Number)>();
-        IReadOnlyList<string>? done = null;
-        var doneResult = "";
-        var queued = plinko.TryDrop(30, (bucket, number) => each.Add((bucket, number)), (results, result) => (done, doneResult) = (results, result), out _);
-        Check("plinko: a drop queues its balls", queued && plinko.IsDropping);
+        RunOutcome? doneOutcome = null;
+        var drop = plinko.TryQueueDrop(30, null, "Test", out _, whenEnds: o => doneOutcome = o, whenEachLands: (bucket, number) => each.Add((bucket, number)));
+        Check("plinko: a drop starts at once when nothing runs", drop != null && plinko.IsDropping && plinko.Dropping == drop);
 
         var inside = true;
         var firstSeen = new Dictionary<int, (double X, double Y)>(); // where each ball dropped in (a step later, so near it)
@@ -171,58 +223,74 @@ internal static partial class EngineChecks
             return best;
         }
         var showing = plinko.Frame().Result;
-        Check("plinko: the drop's result shows once its last ball lands, When Done waits", each.Select(e => e.Number).Order().SequenceEqual(Enumerable.Range(1, 30))
-            && done == null && showing != null && showing.Text == Most(each.Select(e => e.Bucket)) && plinko.LastResult == showing.Text && plinko.Frame().Counts.Sum() == 30);
+        Check("plinko: the drop's result shows once its last ball lands, it's not done yet", each.Select(e => e.Number).Order().SequenceEqual(Enumerable.Range(1, 30))
+            && doneOutcome == null && showing != null && showing.Text == Most(each.Select(e => e.Bucket)) && plinko.LastResult == showing.Text && plinko.Frame().Counts.Sum() == 30);
 
         for (var i = 0; i < 60 * 50 && plinko.IsBusy; i++) plinko.Step(0.02);
-        Check("plinko: once the result has gone, When Done gets every bucket in landing order and the result", done != null
-            && done.SequenceEqual(each.Select(e => e.Bucket)) && plinko.LastResults.SequenceEqual(done) && doneResult == plinko.LastResult);
-        Check("plinko: the balls fade and go with it", plinko.Frame().Balls.Count == 0 && plinko.Frame().Counts.Sum() == 0 && !plinko.HasBalls && plinko.Frame().Result == null);
+        Check("plinko: once the result has gone the drop is finished, with every bucket in landing order and the result", doneOutcome == RunOutcome.Finished
+            && drop!.Buckets.SequenceEqual(each.Select(e => e.Bucket)) && plinko.LastResults.SequenceEqual(drop.Buckets) && drop.Result == plinko.LastResult);
+        Check("plinko: the balls go with it", plinko.Frame().Balls.Count == 0 && plinko.Frame().Counts.Sum() == 0 && plinko.Frame().Result == null && !plinko.IsRunning);
 
         var adder = new PlinkoWidget();
         adder.TryAddBucket("Nothing");
         adder.SetMode(PlinkoMode.Sum);
-        var notNumber = !adder.TryDrop(1, null, null, out var sumError) && sumError.Contains("'Nothing' isn't a number");
+        var notNumber = adder.TryQueueDrop(1, null, "", out var sumError) == null && sumError.Contains("'Nothing' isn't a number");
         adder.TryRemoveBucket("Nothing");
         adder.TryAddBucket("10");
         adder.TryAddBucket("2.5");
         adder.TrySetDropTempo(0);
-        var sum = "";
-        adder.TryDrop(6, null, (_, result) => sum = result, out _);
+        var summed = adder.TryQueueDrop(6, null, "", out _)!;
         for (var i = 0; i < 60 * 50 && adder.IsBusy; i++) adder.Step(0.02);
         var expected = adder.LastResults.Sum(r => double.Parse(r, System.Globalization.CultureInfo.InvariantCulture));
         Check("plinko: Sum adds the buckets up (each a number, or the drop is refused)", notNumber && adder.LastResults.Count == 6
-            && sum == expected.ToString("0.##########", System.Globalization.CultureInfo.InvariantCulture));
+            && summed.Result == expected.ToString("0.##########", System.Globalization.CultureInfo.InvariantCulture));
         adder.Dispose();
 
         plinko.TrySetDropTempo(1);
-        plinko.TryDrop(3, null, null, out _);
+        var slow = plinko.TryQueueDrop(3, null, "Slow", out _)!;
         for (var i = 0; i < 25; i++) plinko.Step(0.02);
         var oneIn = plinko.Frame().Balls.Count == 1;
         for (var i = 0; i < 40; i++) plinko.Step(0.02);
         Check("plinko: balls drop in one per drop tempo", oneIn && plinko.Frame().Balls.Count == 2);
-        Check("plinko: a new drop waits (quietly) until the last one has finished", !plinko.TryDrop(1, null, null, out var busyError) && busyError == "");
+        var waiting = plinko.TryQueueDrop(1, new PlinkoChanges(Buckets: [new() { Text = "Only" }], DropTempo: 0), "Next", out _)!;
+        Check("plinko: a drop queued while one runs waits, its changes become the board's but not the running drop's",
+            plinko.Waiting.SequenceEqual([waiting]) && plinko.Buckets.Single().Text == "Only" && plinko.Board.Buckets.Count == 3 && plinko.DropTempo == 0);
+        for (var i = 0; i < 60 * 50 && plinko.Dropping == slow; i++) plinko.Step(0.02);
+        var nextOnItsBoard = plinko.Dropping == waiting && plinko.Board.Buckets.Single().Text == "Only";
         for (var i = 0; i < 60 * 50 && plinko.IsBusy; i++) plinko.Step(0.02);
+        Check("plinko: then it drops on its own board", nextOnItsBoard && waiting.Buckets.SequenceEqual(["Only"]));
+        plinko.ClearBuckets();
+        foreach (var name in names) plinko.TryAddBucket(name);
+        plinko.TrySetDropTempo(1);
 
         plinko.TrySetMaxBalls(5);
-        var overMax = !plinko.TryDrop(6, null, null, out var maxError) && maxError != "";
-        var badCount = !plinko.TryDrop(0, null, null, out var countError) && countError != "";
+        var overMax = plinko.TryQueueDrop(6, null, "", out var maxError) == null && maxError != "";
+        var badCount = plinko.TryQueueDrop(0, null, "", out var countError) == null && countError != "";
         var empty = new PlinkoWidget();
-        var noBuckets = !empty.TryDrop(1, null, null, out var bucketError) && bucketError != "";
+        var noBuckets = empty.TryQueueDrop(1, null, "", out var bucketError) == null && bucketError != "";
         plinko.SetIsDisabled(true);
-        var off = !plinko.TryDrop(1, null, null, out var offError) && offError == "";
+        var off = plinko.TryQueueDrop(1, null, "", out var offError) == null && offError == "";
         plinko.SetIsDisabled(false);
         Check("plinko: over max balls, 0 balls or no buckets is an error; off, quietly nothing", overMax && badCount && noBuckets && off);
+
+        var skipped = plinko.TryQueueDrop(3, null, "", out _)!;
+        for (var i = 0; i < 60; i++) plinko.Step(0.02);
+        RunOutcome? skipOutcome = null;
+        var skipWatch = plinko.TryQueueDrop(1, null, "", out _, whenEnds: o => skipOutcome = o)!;
+        plinko.Skip();
+        var skipClears = plinko.Dropping == skipWatch && plinko.Frame().Balls.Count == 0 && skipped.StartedAt != null;
+        plinko.Clear();
+        Check("plinko: a skipped drop's balls go, the next drop starts", skipClears && skipOutcome == RunOutcome.Skipped && !plinko.IsRunning);
 
         var ghost = new PlinkoWidget();
         ghost.TryAddBucket("A");
         ghost.TryAddBucket("B");
         ghost.SetBallsCollide(false);
         ghost.TrySetDropTempo(0);
-        var landed = 0;
-        ghost.TryDrop(15, (_, _) => landed++, null, out _);
+        var landedCount = 0;
+        ghost.TryQueueDrop(15, null, "", out _, whenEachLands: (_, _) => landedCount++);
         for (var i = 0; i < 60 * 50 && ghost.IsDropping; i++) ghost.Step(0.02);
-        Check("plinko: balls that don't collide all land too", landed == 15);
+        Check("plinko: balls that don't collide all land too", landedCount == 15);
 
         plinko.TrySetRows(8);
         var reloaded = (PlinkoWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(plinko))!;
@@ -237,43 +305,46 @@ internal static partial class EngineChecks
 
 
 
-    // ---- clip: a queue (Next, Stop), its status, ended only by its own timing, its max length, saving ----
+    // ---- clip: a queue (labels, skip, remove, clear), ended only by its own timing, its max length, saving ----
     private static void ClipModels()
     {
         var clip = new ClipWidget();
         var a = new ClipInfo("a", "https://clips.twitch.tv/a", "First", "KingSirBigHoss", 20);
         var b = new ClipInfo("b", "https://clips.twitch.tv/b", "Second", "Hoss", 45);
         var c = new ClipInfo("c", "https://clips.twitch.tv/c", "Third", "Other", 10);
-        var done = new List<string>();
-        var idle = clip.Status == "Idle";
-        clip.TryPlay(a, () => done.Add("a"));
-        var one = clip.Status == "Now playing: KingSirBigHoss";
-        var first = clip.Playing;
-        clip.TryPlay(b, () => done.Add("b"));
-        clip.TryPlay(c, () => done.Add("c"));
-        Check("clip: clips asked for while one plays wait their turn, the status says so", idle && one && clip.Playing!.Clip == a && clip.QueueCount == 2
-            && clip.Status == "Now playing: KingSirBigHoss, and 2 more");
+        var done = new List<(string, RunOutcome)>();
+        Action<RunOutcome> Note(string id) => o => done.Add((id, o));
+        var first = clip.TryQueueClip(a, "", whenEnds: Note("a"))!;
+        var second = clip.TryQueueClip(b, "Shoutout", whenEnds: Note("b"))!;
+        var third = clip.TryQueueClip(c, "", whenEnds: Note("c"))!;
+        Check("clip: clips asked for while one plays wait their turn, labelled with their channel unless given one", clip.Playing == first
+            && clip.Waiting.Count == 2 && first.Label == "KingSirBigHoss" && second.Label == "Shoutout" && clip.LastClip == a);
 
-        clip.FinishPlay(first)?.Invoke();
-        var second = clip.Playing;
-        var oldTimingIgnored = clip.FinishPlay(first) == null && clip.Playing == second;
-        Check("clip: when one ends its When Done runs and the next plays; an old clip's timing doesn't end a newer one",
-            second!.Clip == b && clip.QueueCount == 1 && done.SequenceEqual(["a"]) && oldTimingIgnored);
+        clip.Finish(first);
+        clip.Finish(first);
+        Check("clip: when one ends the next plays; an old clip's timing doesn't end a newer one", clip.Playing == second && done.SequenceEqual([("a", RunOutcome.Finished)]));
 
-        clip.Next();
-        Check("clip: Next ends this one (its When Done runs) and plays the next", clip.Playing!.Clip == c && done.SequenceEqual(["a", "b"]));
-        clip.TryPlay(a, () => done.Add("a2"));
-        clip.Stop();
-        Check("clip: Stop ends this one (its When Done runs) and drops the waiting ones", !clip.IsPlaying && clip.QueueCount == 0
-            && done.SequenceEqual(["a", "b", "c"]) && clip.Status == "Idle" && clip.LastClip == c);
+        clip.Skip();
+        Check("clip: skip ends this one and plays the next", clip.Playing == third && done[^1] == ("b", RunOutcome.Skipped));
+        var waiting = clip.TryQueueClip(a, "", whenEnds: Note("a2"))!;
+        clip.TryRemove(waiting);
+        clip.TryQueueClip(b, "", whenEnds: Note("b2"));
+        clip.Clear();
+        Check("clip: a waiting one can be taken out, clear ends this one and drops the rest", !clip.IsPlaying && clip.Runs.Count == 0
+            && done.Skip(2).SequenceEqual([("a2", RunOutcome.Removed), ("b2", RunOutcome.Removed), ("c", RunOutcome.Skipped)]) && clip.LastClip == c);
         Check("clip: Play Clip in its box needs a channel", !clip.TryRequestClip("  "));
 
         Check("clip: no max length takes any clip", clip.Allows(b));
         clip.TrySetMaxClipSeconds(30);
         Check("clip: a max length leaves longer clips out, a bad one is refused", clip.Allows(a) && !clip.Allows(b) && !clip.TrySetMaxClipSeconds(0) && clip.MaxClipSeconds == 30);
+        Check("clip: a request's changes are checked, then made its own (0: any length)", clip.CheckChanges(new(TopClips: 0)) != "" && clip.CheckChanges(new(MaxClipSeconds: 0)) == ""
+            && Apply(clip, new(MaxClipSeconds: 0, TopClips: 5)) && clip.MaxClipSeconds == null && clip.TopClips == 5);
+        static bool Apply(ClipWidget widget, ClipChanges changes) { widget.Apply(changes); return true; }
+        clip.TrySetMaxClipSeconds(30);
+        clip.TrySetTopClips(100);
 
         clip.SetIsDisabled(true);
-        Check("clip: off, quietly nothing", !clip.TryPlay(a, null));
+        Check("clip: off, quietly nothing", clip.TryQueueClip(a, "") == null);
         clip.SetIsDisabled(false);
 
         var reloaded = (ClipWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(clip))!;
@@ -287,21 +358,74 @@ internal static partial class EngineChecks
 
 
 
+    // ---- alert: its settings, its fades (shortened to fit), a queue, saving, a .webm's length ----
+    private static void AlertModels()
+    {
+        var alert = new AlertWidget();
+        Check("alert: bad settings are refused, all or nothing", !alert.TryApply(new(Seconds: 0)) && !alert.TryApply(new(Text: "x", FadeInSeconds: -1))
+            && !alert.TryApply(new(MediaWidth: 101)) && !alert.TryApply(new(TextColor: "pink")) && !alert.TryApply(new(Volume: 2)) && alert.Text == "");
+        Check("alert: good ones are its own", alert.TryApply(new(Text: "Hello\nthere", Seconds: 4, FadeInSeconds: 1, FadeOutSeconds: 2, TextColor: "#f80"))
+            && alert.Text == "Hello\nthere" && alert.Seconds == 4 && alert.TextColor == "#FF8800");
+
+        RunOutcome? ended = null;
+        var started = false;
+        var run = alert.TryQueueAlert(new(File: "Videos/hype.mp4", FontSize: 60), "Follow", out _, () => started = true, o => ended = o)!;
+        Check("alert: queued with its changes made the widget's own, it starts at once, showing a moment later", started && alert.Showing == run
+            && run.File == "Videos/hype.mp4" && run.IsVideo && alert.File == "Videos/hype.mp4" && alert.FontSize == 60 && run.Length == 4
+            && run.Text == "Hello\nthere" && run.Position < 0 && run.Position >= -AlertWidget.LeadSeconds);
+        Check("alert: it fades in, holds, then fades out by its length", run.AlphaAt(-0.1) == 0 && Math.Abs(run.AlphaAt(0.5) - 0.5) < 1e-9
+            && run.AlphaAt(1.5) == 1 && Math.Abs(run.AlphaAt(3) - 0.5) < 1e-9 && run.AlphaAt(4) == 0);
+        alert.SetLength(run, 2);
+        var (fadeIn, fadeOut) = run.Fades();
+        Check("alert: stretched to a short video, its fades shrink together to fit", run.Length == 2 && Math.Abs(fadeIn - 2.0 / 3) < 1e-9 && Math.Abs(fadeOut - 4.0 / 3) < 1e-9);
+
+        var next = alert.TryQueueAlert(new(Text: "Next"), "", out _)!;
+        var bad = alert.TryQueueAlert(new(Text: "Bad", Seconds: -1), "", out var badError);
+        alert.Finish(run);
+        Check("alert: one queued while another shows waits (a bad one is refused), then shows when that's finished", bad == null && badError.Contains("time")
+            && ended == RunOutcome.Finished && alert.Showing == next && next.Label == "Manual" && next.FontSize == 60);
+        alert.Clear();
+
+        var reloaded = (AlertWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(alert))!;
+        Check("alert: its settings are saved, its queue isn't", reloaded.Text == "Next" && reloaded.File == "Videos/hype.mp4" && reloaded.Seconds == 4
+            && reloaded.FadeOutSeconds == 2 && reloaded.TextColor == "#FF8800" && !reloaded.IsRunning);
+
+        alert.SetIsDisabled(true);
+        Check("alert: off, quietly nothing", alert.TryQueueAlert(null, "", out var offError) == null && offError == "");
+        alert.Dispose();
+        reloaded.Dispose();
+
+        // a .webm's length, read from its own header (Windows can't always open them): EBML, then a Segment of unknown
+        // size holding Info: TimecodeScale 1 ms, Duration 2500 (ms)
+        var webm = new List<byte> { 0x1A, 0x45, 0xDF, 0xA3, 0x80 };
+        webm.AddRange([0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        var duration = BitConverter.GetBytes(2500.0);
+        Array.Reverse(duration);
+        byte[] info = [0x2A, 0xD7, 0xB1, 0x83, 0x0F, 0x42, 0x40, 0x44, 0x89, 0x88, .. duration];
+        webm.AddRange([0x15, 0x49, 0xA9, 0x66, (byte)(0x80 | info.Length), .. info]);
+        var path = Path.Combine(Path.GetTempPath(), $"sa-test-{Guid.NewGuid():N}.webm");
+        File.WriteAllBytes(path, [.. webm]);
+        var length = AlertMedia.LengthOf(path);
+        File.Delete(path);
+        Check("alert: a .webm's length is read from its header", length is { } seconds && Math.Abs(seconds - 2.5) < 1e-9);
+    }
+
+
+
     // ---- image party: copies, bouncing inside the canvas at a steady speed, mirror bounces, corners, saving ----
     private static async Task ImagePartyModels()
     {
         var party = new ImagePartyWidget();
         party.TryAddItem("Images/a.png");
-        party.TryAddItem("Images/a.png", 150);
-        party.TryAddItem("Videos/b.mp4", 300, 50, muted: true);
-        Check("image party: the same file twice is two copies, a video is known by its file", party.FilledItems.Count == 3 && party.Items.Count == 4
-            && party.FilledItems[2].IsVideo && party.FilledItems[2].Muted && !party.FilledItems[0].IsVideo && party.FilledItems.Select(i => i.Id).Distinct().Count() == 3);
-        Check("image party: no file or a bad size or speed is refused", !party.TryAddItem("  ") && !party.TryAddItem("x.png", 0) && !party.TryAddItem("x.png", 100, -1)
-            && party.FilledItems.Count == 3 && party.FilledItems[2].Speed == 50 && party.FilledItems[0].Speed == ImagePartyWidget.DefaultSpeed);
+        party.TryAddItem("Images/a.png", size: 150);
+        party.TryAddItem("Images/b.gif", null, 300, 50);
+        Check("image party: the same file twice is two copies, each its own id", party.Items.Count == 3 && party.Items.Select(i => i.Id).Distinct().Count() == 3);
+        Check("image party: no file or a bad size, speed or time is refused", !party.TryAddItem("  ") && !party.TryAddItem("x.png", size: 0) && !party.TryAddItem("x.png", null, 100, -1)
+            && !party.TryAddItem("x.png", 0) && party.Items.Count == 3 && party.Items[2].Speed == 50 && party.Items[0].Speed == ImagePartyWidget.DefaultSpeed);
 
-        party.SetItemAspect(party.FilledItems[0].Id, 0.5);
+        party.SetItemAspect(party.Items[0].Id, 0.5);
         party.TrySetSizeMultiplier(2);
-        var (w, h) = party.SizeOf(party.FilledItems[0]);
+        var (w, h) = party.SizeOf(party.Items[0]);
         Check("image party: an item is its size times the multiplier wide, its shape tall", w == 400 && h == 200);
         party.TrySetSizeMultiplier(1);
 
@@ -313,7 +437,7 @@ internal static partial class EngineChecks
         for (var i = 0; i < 1000; i++)
         {
             party.Step(0.02);
-            foreach (var item in party.FilledItems)
+            foreach (var item in party.Items)
             {
                 var (iw, ih) = party.SizeOf(item);
                 inside &= item.X >= -1e-9 && item.Y >= -1e-9 && item.X + iw <= 1000 + 1e-9 && item.Y + ih <= 600 + 1e-9;
@@ -324,14 +448,14 @@ internal static partial class EngineChecks
 
         // a short step that didn't bounce (its direction unchanged) covers its speed times the multiplier
         var mover = new ImagePartyWidget();
-        mover.TryAddItem("x.png", 10, 100);
+        mover.TryAddItem("x.png", null, 10, 100);
         mover.TrySetCanvas(ImagePartyWidget.MaxCanvas, ImagePartyWidget.MaxCanvas);
         mover.TrySetSpeedMultiplier(3);
         mover.Step(0.0001);
         var movedRight = false;
         for (var i = 0; i < 20 && !movedRight; i++)
         {
-            var item = mover.FilledItems[0];
+            var item = mover.Items[0];
             var (x0, y0, dx, dy) = (item.X, item.Y, item.DirX, item.DirY);
             mover.Step(0.1);
             if (item.DirX != dx || item.DirY != dy) continue;
@@ -341,23 +465,23 @@ internal static partial class EngineChecks
         mover.Dispose();
 
         var mirror = new ImagePartyWidget();
-        mirror.TryAddItem("x.png", 100);
+        mirror.TryAddItem("x.png", size: 100);
         mirror.TrySetCanvas(1000, 700);
         mirror.TrySetSpeedMultiplier(4);
         mirror.Step(0.001);
-        var start = (Math.Abs(mirror.FilledItems[0].DirX), Math.Abs(mirror.FilledItems[0].DirY));
+        var start = (Math.Abs(mirror.Items[0].DirX), Math.Abs(mirror.Items[0].DirY));
         for (var i = 0; i < 500; i++) mirror.Step(0.02);
-        var now = (Math.Abs(mirror.FilledItems[0].DirX), Math.Abs(mirror.FilledItems[0].DirY));
+        var now = (Math.Abs(mirror.Items[0].DirX), Math.Abs(mirror.Items[0].DirY));
         Check("image party: at randomness 0 a bounce is a mirror (the angle never changes)", Math.Abs(start.Item1 - now.Item1) < 1e-9 && Math.Abs(start.Item2 - now.Item2) < 1e-9);
 
         // on a wide canvas, random bounces still come off the sides about as often as off the top and bottom
         foreach (var randomness in new[] { 0.3, 1.0 })
         {
             var wide = new ImagePartyWidget();
-            for (var i = 0; i < 20; i++) wide.TryAddItem("x.png", 100, 400);
+            for (var i = 0; i < 20; i++) wide.TryAddItem("x.png", null, 100, 400);
             wide.TrySetRandomness(randomness);
             for (var i = 0; i < 30000; i++) wide.Step(0.02);
-            double sides = wide.FilledItems.Sum(i => i.SideBounces), tops = wide.FilledItems.Sum(i => i.TopBottomBounces);
+            double sides = wide.Items.Sum(i => i.SideBounces), tops = wide.Items.Sum(i => i.TopBottomBounces);
             var share = sides / (sides + tops);
             Log($"image party: randomness {randomness}: {share:P0} of {sides + tops} bounces off the sides");
             Check($"image party: at randomness {randomness} about half the bounces are off the sides on a wide canvas", share is > 0.42 and < 0.58);
@@ -366,7 +490,7 @@ internal static partial class EngineChecks
 
         // a square item as big as the canvas hits two walls every step: a corner, which runs When Corner Hit with {image}
         var corner = new ImagePartyWidget();
-        corner.TryAddItem("Images/dvd.png", 100);
+        corner.TryAddItem("Images/dvd.png", size: 100);
         corner.TrySetCanvas(100, 100);
         var bindable = new BindableModel();
         bindable.TryAddBlock(new FormatRecordBlock { Template = "corner {image}" });
@@ -377,16 +501,36 @@ internal static partial class EngineChecks
         Check("image party: hitting a corner runs When Corner Hit with {image}", bound && hits.Count == 1 && FormatRecordBlock.Log.Contains("corner Images/dvd.png"));
 
         var reloaded = (ImagePartyWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(corner))!;
-        Check("image party: items, canvas and When Corner Hit are saved", reloaded.FilledItems.Single().Path == "Images/dvd.png" && reloaded.CanvasWidth == 100
+        Check("image party: canvas and When Corner Hit are saved, its items aren't (they only live while the app runs)", reloaded.Items.Count == 0 && reloaded.CanvasWidth == 100
             && reloaded.CornerBindable is { HasBlock: true });
 
         Check("image party: remove takes every copy, clear takes the rest, something not in it is an error", party.TryRemoveItems("images/A.png")
-            && party.FilledItems.Single().IsVideo && !party.TryRemoveItems("nope.png") && (ClearAll(party) && party.FilledItems.Count == 0));
+            && party.Items.Single().Path == "Images/b.gif" && !party.TryRemoveItems("nope.png") && (ClearAll(party) && party.Items.Count == 0));
         static bool ClearAll(ImagePartyWidget p) { p.ClearItems(); return true; }
 
+        // each item for its own time: 40 for a minute and 12 for two, then only the 12, then none
+        var timed = new ImagePartyWidget();
+        timed.TryAddItems("x.png", Enumerable.Repeat<(double?, double?, double?)>((60, null, null), 40).ToList());
+        timed.TryAddItems("y.png", Enumerable.Repeat<(double?, double?, double?)>((120, 150, 300), 12).ToList());
+        timed.TryAddItem("z.png");
+        for (var i = 0; i < 59 * 50; i++) timed.Step(0.02);
+        var all = timed.Items.Count == 53 && timed.Items[0].SecondsLeft(timed.Time) is > 0.9 and < 1.1 && timed.Items[^1].SecondsLeft(timed.Time) == null;
+        for (var i = 0; i < 2 * 50; i++) timed.Step(0.02);
+        var later = timed.Items.Count == 13 && timed.Items.Take(12).All(item => item.Path == "y.png" && item.Size == 150);
+        timed.SetIsDisabled(true);
+        timed.Step(120);
+        var frozen = timed.Items.Count == 13;
+        timed.SetIsDisabled(false);
+        for (var i = 0; i < 60 * 50; i++) timed.Step(0.02);
+        Check("image party: each item stays its own time (its time frozen while off), one with none stays", all && later && frozen
+            && timed.Items.Single().Path == "z.png" && !timed.TryAddItems("x.png", Enumerable.Repeat<(double?, double?, double?)>((null, null, null), ImagePartyWidget.MaxItems).ToList()));
+        timed.SetIsDisabled(true);
+        Check("image party: off, adding is quietly nothing", !timed.TryAddItem("x.png") && timed.Items.Count == 1);
+        timed.Dispose();
+
         corner.SetIsDisabled(true);
-        var before = corner.FilledItems[0].X;
-        Check("image party: off, nothing moves", corner.Step(1).Count == 0 && corner.FilledItems[0].X == before);
+        var before = corner.Items[0].X;
+        Check("image party: off, nothing moves", corner.Step(1).Count == 0 && corner.Items[0].X == before);
 
         foreach (var widget in new WidgetModel[] { party, mirror, corner, reloaded }) widget.Dispose();
     }
@@ -417,9 +561,10 @@ internal static partial class EngineChecks
         FormatRecordBlock.Log.Clear();
         await spin.SafeRunAsync(ctx);
         var spinning = await Named(new WheelSpinningCondition(), "Wheel").EvaluateAsync(ctx);
-        var whenDone = wheel.FinishSpin();
+        var spun = wheel.Spinning!;
+        wheel.Land(spun);
         var notYet = FormatRecordBlock.Log.Count == 0;
-        whenDone?.Invoke();
+        wheel.Finish(spun);
         Check("widget blocks: Spin Wheel spins it, When Done runs with {winner} after the winner has shown", spinning && notYet
             && FormatRecordBlock.Log.SequenceEqual(["Bob got Bob's pick"]) && await Named(new WheelWinnerBlock(), "Wheel").EvaluateAsync(ctx) == "Bob's pick");
 
@@ -456,10 +601,10 @@ internal static partial class EngineChecks
         StreamAssist.Shell.GlobalContext.ChatbotManager = null;
         var play = Named(new PlayClipBlock(), "Clip");
         var noChatbot = !await play.SafeRunAsync(new TriggerContext(TriggerPhase.Once, default, new Dictionary<string, string> { ["target"] = "kingsirbighoss" }));
-        clipWidget.TryPlay(new ClipInfo("x", "", "Playing", "Someone", 30), null);
+        clipWidget.TryQueueClip(new ClipInfo("x", "", "Playing", "Someone", 30), "");
         var playing = await Named(new ClipPlayingCondition(), "Clip").EvaluateAsync(ctx);
         var stillAsks = !await play.SafeRunAsync(new TriggerContext(TriggerPhase.Once, default, new Dictionary<string, string> { ["target"] = "kingsirbighoss" }));
-        clipWidget.Stop();
+        clipWidget.Clear();
         StreamAssist.Shell.GlobalContext.ChatbotManager = oldChatbot;
         Check("widget blocks: Play Clip needs the chatbot (an error), also while a clip plays (it'd queue)", noChatbot && playing && stillAsks
             && !await Named(new ClipPlayingCondition(), "Clip").EvaluateAsync(ctx));
@@ -475,8 +620,8 @@ internal static partial class EngineChecks
         partyWidget.TryAddItem("Images/b.png");
         var remove = Named(new RemovePartyItemAction(), "Image Party");
         ((ValueSlot)remove.Slots[1]).SetText("Images/a.png");
-        var removed = await remove.SafeRunAsync(ctx) && partyWidget.FilledItems.Single().Path == "Images/b.png";
-        var cleared = await Named(new ClearPartyAction(), "Image Party").SafeRunAsync(ctx) && partyWidget.FilledItems.Count == 0;
+        var removed = await remove.SafeRunAsync(ctx) && partyWidget.Items.Single().Path == "Images/b.png";
+        var cleared = await Named(new ClearPartyAction(), "Image Party").SafeRunAsync(ctx) && partyWidget.Items.Count == 0;
         Check("widget blocks: Add Party Item needs a file that's there, Remove takes every copy, Clear takes the rest", addFailed && removed && cleared);
 
         var missing = Named(new ClearWheelAction(), "Nope");
@@ -485,17 +630,15 @@ internal static partial class EngineChecks
         await Named(new ShowWidgetAction(), "Wheel").SafeRunAsync(ctx);
         var hidden = wheel.IsHidden && !wheel.IsDisabled;
         await add.SafeRunAsync(new TriggerContext(TriggerPhase.Once, default, new Dictionary<string, string> { ["user"] = "Al" }));
-        var waitsForWinner = !wheel.TryStartSpin(null, out var waitError) && waitError == "";
-        var hiddenSpins = wheel.TryStartSpin(null, out _, DateTime.UtcNow.AddSeconds(wheel.ShowSeconds + 1));
-        wheel.FinishSpin();
-        Check("widget blocks: a new spin waits (quietly) until the last winner has shown", waitsForWinner);
+        var hiddenSpins = wheel.TryQueueSpin(null, "", out _) != null && wheel.IsSpinning;
+        wheel.Clear();
         Check("widget blocks: Show Widget toggles hidden, a hidden widget still runs (takes changes, spins)", hidden && wheel.FilledOptions.Count == 2 && hiddenSpins);
         var reloadedHidden = JsonSerializer.Deserialize<WidgetsComponentModel>(JsonSerializer.Serialize(widgets))!;
         Check("widget blocks: hidden is saved", reloadedHidden.Config!.Widgets.OfType<WheelWidget>().Single().IsHidden);
         reloadedHidden.Dispose();
         await Named(new ShowWidgetAction(), "Wheel").SafeRunAsync(ctx);
         wheel.SetIsDisabled(true);
-        Check("widget blocks: shown again; a widget that's off doesn't spin (quietly)", !wheel.IsHidden && !wheel.TryStartSpin(null, out var offError) && offError == "");
+        Check("widget blocks: shown again; a widget that's off doesn't spin (quietly)", !wheel.IsHidden && wheel.TryQueueSpin(null, "", out var offError) == null && offError == "");
 
         StreamAssist.Shell.GlobalContext.WidgetsComponentModel = old;
         widgets.Dispose();
@@ -507,6 +650,94 @@ internal static partial class EngineChecks
             twitch.Subgroups.Any(s => s.Title == "Moderation") && twitch.Count == twitch.Cards.Count + twitch.Subgroups.Sum(s => s.Cards.Count)
             && twitch.HeadingText == $"Twitch ({twitch.Count})" && palette.Groups.Single(g => g.Group == BlockGroup.Widgets).Subgroups.Select(s => s.Title).SequenceEqual(["Clip", "Image Party", "Mic Bounce", "Plinko", "Wheel"]));
         palette.Dispose();
+    }
+
+
+
+    // ---- widgets from C#: queued runs are tasks that finish however they end, changes become the widget's, labels ----
+    private static async Task WidgetApiChecks()
+    {
+        var old = StreamAssist.Shell.GlobalContext.WidgetsComponentModel;
+        var widgets = new WidgetsComponentModel();
+        widgets.Configs.TryCreate("Default");
+        var config = widgets.Config!;
+        config.TryAddWidget(WidgetKind.Wheel, 0, out var foundWheel);
+        config.TryAddWidget(WidgetKind.Alert, 1, out var foundAlert);
+        config.TryAddWidget(WidgetKind.Plinko, 2, out var foundPlinko);
+        config.TryAddWidget(WidgetKind.ImageParty, 3, out var foundParty);
+        config.TryAddWidget(WidgetKind.MicBounce, 4, out _);
+        var (wheel, alert, plinko, party) = ((WheelWidget)foundWheel, (AlertWidget)foundAlert, (PlinkoWidget)foundPlinko, (ImagePartyWidget)foundParty);
+        StreamAssist.Shell.GlobalContext.WidgetsComponentModel = widgets;
+        var api = new WidgetsScriptApi(new TriggerContext(TriggerPhase.Once, default));
+
+        var spin = api.SpinWheelAsync("Wheel", new WheelSpin { Label = "Redeem", Options = ["A", new Choice("B", 3, "#00FF00")], SpinSeconds = 2 });
+        var queued = wheel.Spinning is { Label: "Redeem" } && wheel.FilledOptions.Select(o => o.Text).SequenceEqual(["A", "B"])
+            && wheel.FilledOptions[1] is { Weight: 3, Color: "#00FF00" } && wheel.SpinSeconds == 2 && !spin.IsCompleted;
+        var second = api.SpinWheelAsync("Wheel");
+        var counts = api.IsRunning("Wheel") && api.CountQueued("Wheel") == 1 && wheel.Waiting[0].Label == "Script";
+        wheel.Land(wheel.Spinning!);
+        wheel.Finish(wheel.Spinning!);
+        var result = await spin.WaitAsync(TimeSpan.FromSeconds(5));
+        api.Skip("Wheel");
+        var skipped = await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Check("widgets api: a spin is a task finished with its winner; its options and times become the wheel's, its label shows; a skipped one says so",
+            queued && counts && result.Outcome == RunOutcome.Finished && result.Winner is "A" or "B" && api.GetWheelWinner("Wheel") == result.Winner
+            && skipped is { Outcome: RunOutcome.Skipped, Winner: "" });
+
+        var badSpin = false;
+        try { await api.SpinWheelAsync("Wheel", new WheelSpin { Options = [new Choice("C", 0)] }); }
+        catch (StreamAssistException ex) { badSpin = ex.Message.Contains("weight"); }
+        wheel.SetIsDisabled(true);
+        var ignored = await api.SpinWheelAsync("Wheel");
+        wheel.SetIsDisabled(false);
+        Check("widgets api: a bad change is an error (nothing queued), a wheel that's off ignores it", badSpin && !wheel.IsRunning
+            && ignored.Outcome == RunOutcome.Ignored && wheel.FilledOptions.Count == 2);
+
+        var noFile = false;
+        try { await api.ShowAlertAsync("Alert", new Alert { File = "Images/not-there.png" }); }
+        catch (StreamAssistException ex) { noFile = ex.Message.Contains("no file"); }
+        var shown = api.ShowAlertAsync("Alert", new Alert { Text = "Thanks for the follow!", FadeInSeconds = 0.2, Label = "Follow" });
+        var waiting = api.ShowAlertAsync("Alert", new Alert { Text = "Next" });
+        var alertQueued = alert.Showing is { Text: "Thanks for the follow!", FadeInSeconds: 0.2, Label: "Follow" } && api.CountQueued("Alert") == 1 && alert.Text == "Next";
+        alert.Finish(alert.Showing!);
+        api.ClearQueue("Alert");
+        Check("widgets api: an alert needs its files to be there, then it's queued and finished; cleared, the one showing is skipped",
+            noFile && alertQueued && await shown.WaitAsync(TimeSpan.FromSeconds(5)) == RunOutcome.Finished && await waiting.WaitAsync(TimeSpan.FromSeconds(5)) == RunOutcome.Skipped);
+
+        var landings = new List<string>();
+        var drop = api.DropPlinkoAsync("Plinko", new PlinkoDrop { Balls = 4, Buckets = ["10", "100"], DropTempo = 0, ResultSeconds = 0,
+            WhenEachLands = (bucket, _) => { lock (landings) landings.Add(bucket); return Task.CompletedTask; } });
+        for (var i = 0; i < 60 * 50 && plinko.IsBusy; i++) plinko.Step(0.02);
+        var dropped = await drop.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(100); // When Each Lands runs on its own
+        Check("widgets api: a drop is a task finished with every bucket and the result, When Each Lands gets each ball", dropped.Outcome == RunOutcome.Finished
+            && dropped.Buckets.Count == 4 && dropped.Buckets.All(b => b is "10" or "100") && dropped.Result == plinko.LastResult && landings.Count == 4
+            && plinko.Buckets.Select(b => b.Text).SequenceEqual(["10", "100"]));
+
+        // (copies each with their own look and time are the model's checks: here no file is put in Assets/)
+        var looks = 0;
+        var noImage = false;
+        try { api.AddImages("Image Party", "Images/sa-test-not-there.png", 5, () => { looks++; return new PartyLook(Size: 100, Seconds: 10); }); }
+        catch (StreamAssistException ex) { noImage = ex.Message.Contains("no file"); }
+        var badCount = false;
+        try { api.AddImages("Image Party", "Images/x.png", 0); }
+        catch (StreamAssistException) { badCount = true; }
+        api.SetParty("Image Party", new PartyChanges { SpeedMultiplier = 2, CanvasWidth = 800 });
+        Check("widgets api: AddImages asks for each copy's look and needs its file to be there, 0 copies is an error; the party's settings can be set",
+            looks == 5 && noImage && badCount && party.Items.Count == 0 && party.SpeedMultiplier == 2 && party.CanvasWidth == 800);
+
+        var noQueue = false;
+        try { api.IsRunning("Mic Bounce"); }
+        catch (StreamAssistException ex) { noQueue = ex.Message.Contains("no queue"); }
+        Check("widgets api: a widget with no queue says so", noQueue);
+
+        // a widget that stops being in use ends what it had, so nothing waits on it for ever
+        var pending = api.SpinWheelAsync("Wheel");
+        config.TryRemoveWidget(wheel);
+        Check("widgets api: a removed widget's runs end", (await pending.WaitAsync(TimeSpan.FromSeconds(5))).Outcome == RunOutcome.Skipped);
+
+        StreamAssist.Shell.GlobalContext.WidgetsComponentModel = old;
+        widgets.Dispose();
     }
 
 
@@ -533,6 +764,12 @@ internal static partial class EngineChecks
         var nothing = await http.GetAsync($"http://127.0.0.1:{port}/asset/Images/none.png");
         Check("widget server: serves a widget's page (by its name) and its assets", page == "page for Big Wheel" && asset.SequenceEqual(new byte[] { 1, 2, 3 })
             && nothing.StatusCode == System.Net.HttpStatusCode.NotFound);
+
+        using var ranged = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/asset/Images/a.png");
+        ranged.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(1, null);
+        var part = await http.SendAsync(ranged);
+        Check("widget server: a part of a file when asked (how a video seeks)", part.StatusCode == System.Net.HttpStatusCode.PartialContent
+            && (await part.Content.ReadAsByteArrayAsync()).SequenceEqual(new byte[] { 2, 3 }) && part.Content.Headers.ContentRange?.ToString() == "bytes 1-2/3");
 
         using var socket = new ClientWebSocket();
         await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/Big%20Wheel"), CancellationToken.None);

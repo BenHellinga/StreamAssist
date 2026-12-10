@@ -735,7 +735,7 @@ internal static partial class EngineChecks
         var chatEvent = EventSubMessage.Parse(
             "{\"metadata\":{\"message_id\":\"x\",\"message_type\":\"notification\",\"message_timestamp\":\"2026-10-28T18:30:00Z\",\"subscription_type\":\"channel.chat.message\",\"subscription_version\":\"1\"},"
             + "\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"broadcaster_user_id\":\"1\",\"broadcaster_user_login\":\"streamer\",\"broadcaster_user_name\":\"Streamer\",\"chatter_user_id\":\"2\",\"chatter_user_login\":\"viewer32\",\"chatter_user_name\":\"Viewer32\",\"message_id\":\"m1\",\"message\":{\"text\":\"!lurk\"},\"color\":\"#00FF7F\",\"badges\":[{\"set_id\":\"moderator\",\"id\":\"1\",\"info\":\"\"},{\"set_id\":\"subscriber\",\"id\":\"12\",\"info\":\"16\"}]}}}").Event!;
-        var p = chatEvent.ChatParameters();
+        var p = chatEvent.ChatParameters(false);
         Check("chat parameters", p["user"] == "Viewer32" && p["userLogin"] == "viewer32" && p["message"] == "!lurk" && p["channel"] == "Streamer"
             && p["isModerator"] == "true" && p["isSubscriber"] == "true" && p["isVip"] == "false" && p["badges"] == "moderator,subscriber");
         Check("chat parameters: typed in your own chat", p["fromChannelLogin"] == "streamer" && p["fromChannel"] == "Streamer" && p["fromChannelId"] == "1");
@@ -743,8 +743,17 @@ internal static partial class EngineChecks
             "{\"metadata\":{\"message_id\":\"x\",\"message_type\":\"notification\",\"message_timestamp\":\"2026-10-28T18:30:00Z\",\"subscription_type\":\"channel.chat.message\",\"subscription_version\":\"1\"},"
             + "\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"broadcaster_user_id\":\"1\",\"broadcaster_user_login\":\"streamer\",\"broadcaster_user_name\":\"Streamer\",\"chatter_user_id\":\"2\",\"chatter_user_login\":\"viewer32\",\"chatter_user_name\":\"Viewer32\",\"message_id\":\"m1\",\"message\":{\"text\":\"!lurk\"},\"badges\":[],"
             + "\"source_broadcaster_user_id\":\"9\",\"source_broadcaster_user_login\":\"friend\",\"source_broadcaster_user_name\":\"Friend\",\"source_message_id\":\"m9\",\"source_badges\":[]}}}").Event!;
-        var sp = sharedEvent.ChatParameters();
+        var sp = sharedEvent.ChatParameters(false);
         Check("chat parameters: typed in another channel of a shared chat", sp["fromChannelLogin"] == "friend" && sp["fromChannel"] == "Friend" && sp["fromChannelId"] == "9" && sp["channelLogin"] == "streamer");
+        Check("chat parameters: a plain message has no reward id, its text is the message", p["rewardId"] == "" && p["messageText"] == "!lurk");
+        var emoteEvent = EventSubMessage.Parse(
+            "{\"metadata\":{\"message_id\":\"x\",\"message_type\":\"notification\",\"message_timestamp\":\"2026-10-28T18:30:00Z\",\"subscription_type\":\"channel.chat.message\",\"subscription_version\":\"1\"},"
+            + "\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"broadcaster_user_id\":\"1\",\"broadcaster_user_login\":\"streamer\",\"broadcaster_user_name\":\"Streamer\",\"chatter_user_id\":\"2\",\"chatter_user_login\":\"viewer32\",\"chatter_user_name\":\"Viewer32\",\"message_id\":\"m1\","
+            + "\"message\":{\"text\":\"hi Kappa there KEKW\",\"fragments\":[{\"type\":\"text\",\"text\":\"hi \"},{\"type\":\"emote\",\"text\":\"Kappa\",\"emote\":{\"id\":\"25\"}},{\"type\":\"text\",\"text\":\" there KEKW\"}]},"
+            + "\"badges\":[],\"channel_points_custom_reward_id\":\"r-1\"}}}").Event!;
+        var ep = emoteEvent.ChatParameters(false);
+        Check("chat parameters: messageText leaves out twitch emotes (others are text), a redeem's message has its reward id",
+            ep["messageText"] == "hi there KEKW" && ep["message"] == "hi Kappa there KEKW" && ep["rewardId"] == "r-1");
         var ctx = new TriggerContext(TriggerPhase.Once, default, p);
         Check("format placeholders", ctx.Format("{user} is lurking in {channel} {unknown}") == "Viewer32 is lurking in Streamer {unknown}");
     }
@@ -779,7 +788,7 @@ internal static partial class EngineChecks
         Check("a bound redeem with no title is kept", model.Redeems.Rows.Count == 2 && model.Redeems.Rows[0] == hydrate);
         hydrate.SetTitle("Hydrate!");
 
-        Check("all event slots exist", model.Events.Select(e => e.Name).SequenceEqual(new[] { "Follow", "Sub", "Gift Subs", "Cheer", "Raid", "Stream Online", "Stream Offline", "App Started" }));
+        Check("all event slots exist", model.Events.Select(e => e.Name).SequenceEqual(new[] { "Follow", "Sub", "Gift Subs", "Cheer", "Raid", "Watch Streak", "Stream Online", "Stream Offline", "App Started" }));
         var raidSlot = model.Events.First(e => e.Key == ChatEvents.Raid);
         Check("event slots only run bindings", !raidSlot.Target.Child.TrySetBlock(new MatchTextChatBlock()));
         Check("unbound event does nothing", !model.TryRunEvent(ChatEvents.Raid, new Dictionary<string, string>()));
@@ -800,6 +809,12 @@ internal static partial class EngineChecks
         Check("gift subs count", await Seen(() => ChatEventManager.Dispatch(model, Ev("channel.subscription.gift", """{"user_name":null,"total":5,"tier":"1000","is_anonymous":true}"""))) == "5");
         Check("anonymous cheer", await Seen(() => ChatEventManager.Dispatch(model, Ev("channel.cheer", """{"is_anonymous":true,"user_name":null,"bits":100,"message":"cheer100"}"""))) == "Anonymous");
         Check("chat messages aren't events", await Seen(() => ChatEventManager.Dispatch(model, Ev("channel.chat.message", """{"chatter_user_name":"x","message":{"text":"hi"}}"""))) == null);
+
+        // first message this stream: once per chatter, again after the stream goes live
+        var history = model.ChatHistory;
+        var firstTimes = new[] { history.TryAddChatter("7"), history.TryAddChatter("7"), history.TryAddChatter("8"), history.TryAddChatter("") };
+        ChatEventManager.Dispatch(model, Ev("stream.online", """{"broadcaster_user_name":"Me"}"""));
+        Check("first message: once per chatter, again once the stream goes live", firstTimes.SequenceEqual([true, false, true, false]) && history.TryAddChatter("7"));
 
         // test values use the same parameter names
         var sample = ChatEvents.SampleParameters(ChatEvents.Raid, "TestUser", "42", "1", "");
@@ -897,8 +912,8 @@ internal static partial class EngineChecks
         // blocks: start with useful parameters, save, and fail cleanly with no chatbot
         var timeout = new TimeOutUserAction();
         Check("Time Out User defaults to whoever triggered it, 60s",
-            ((ValueSlot)timeout.Slots[0]).Text == "{userLogin}" && ((ValueSlot)timeout.Slots[1]).Text == "60" && ((ValueSlot)timeout.Slots[2]).Text == "");
-        Check("Ban User defaults to whoever triggered it", ((ValueSlot)new BanUserAction().Slots[0]).Text == "{userLogin}");
+            ((ValueSlot)timeout.Slots[0]).Text == "{user}" && ((ValueSlot)timeout.Slots[1]).Text == "60" && ((ValueSlot)timeout.Slots[2]).Text == "");
+        Check("Ban User defaults to whoever triggered it", ((ValueSlot)new BanUserAction().Slots[0]).Text == "{user}");
         Check("Delete Chat Message defaults to the triggering message", ((ValueSlot)new DeleteChatMessageAction().Slots[0]).Text == "{messageId}");
         ((ValueSlot)timeout.Slots[1]).SetText("{seconds}");
         var timeoutJson = JsonSerializer.Serialize(BlockResolver.GetData(timeout));

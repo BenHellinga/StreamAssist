@@ -73,8 +73,8 @@ internal static partial class EngineChecks
         var dev1 = new InputDeviceModel("dev1", "p", "m", 1, 2);
         var dev2 = new InputDeviceModel("dev2", "p", "m", 3, 4);
         list.AttachDevices(new List<InputDeviceModel> { dev1, dev2 });
-        list.CreateSlot(out var slot);
-        var cfg = slot.SelectedConfig!; // the slot's keys in the Default config
+        list.TryCreateSlot(out var slot);
+        var cfg = slot.Keys; // the box's keys (in the Default config)
         slot.TrySetSelectedDevice(dev1);
         var km = new KeybindManager(list, input);
 
@@ -118,43 +118,57 @@ internal static partial class EngineChecks
         Check("IsKeyDown any/specific", heldOk && !input.IsKeyDown(0x41));
 
         // switching config/device takes effect immediately (no cached lookup)
-        list.Configs.TryCreate("c2"); // a copy of Default, switched to
-        var cfg2 = slot.SelectedConfig!;
+        int replaced = 0;
+        list.SlotsReplaced += () => replaced++;
+        list.Configs.TryCreate("c2"); // a copy of Default (its own copy of every box), switched to
+        var slot2 = list.Slots[0];
+        var cfg2 = slot2.Keys;
+        Check("configs: a new config copies the boxes, its own ones, devices found again", slot2 != slot && slot2.SelectedDevice == dev1
+            && cfg2.Keybinds.ContainsKey(0x54) && replaced == 1);
         cfg2.UnbindKey(0x54);
         var b2 = BindableModel.CreateDefault(); ((BlockSlot)b2.Root.Blocks.FirstOrDefault()!.Slots[0]).TrySetBlock(new RecordBlock { Tag = "2" }); cfg2.TryBindKey(0x54, b2);
         Check("config switch used right away", await Do(() => Down("dev1", 0x54)) == "2");
         Up("dev1", 0x54);
-        slot.TrySetSelectedDevice(dev2);
+        slot2.TrySetSelectedDevice(dev2);
         Check("device switch used right away", await Do(() => Down("dev2", 0x54)) == "2");
         Up("dev2", 0x54);
 
         // a bind that changes config while the trigger loop runs doesn't crash
         var swap = new BindableModel(); swap.TryAddBlock(new SwapConfigBlock { List = list, To = "Default" });
         cfg2.TryBindKey(0x55, swap);
-        Check("bind can switch config mid-trigger", await Do(() => Down("dev2", 0x55)) == "" && slot.SelectedConfig == cfg);
+        Check("bind can switch config mid-trigger", await Do(() => Down("dev2", 0x55)) == "" && list.Configs.SelectedName == "Default" && list.Slots[0] == slot);
         Up("dev2", 0x55);
+        Check("configs: a box's device is its config's", slot.SelectedDevice == dev1);
         km.Dispose();
 
-        // tab configs: one config for every keyboard, switching swaps every slot's keys at once
-        list.CreateSlot(out var slotB);
-        Check("configs: a new slot gets its own keys in the config in use", slotB.Id != slot.Id && slotB.SelectedConfig != null && slotB.SelectedConfig != slot.SelectedConfig);
-        slotB.SelectedConfig!.TryBindKey(0x41, BindableModel.CreateDefault());
+        // tab configs: each has its own boxes (how many, devices, on / off, collapsed, keys), switching swaps them all
+        list.TryCreateSlot(out var slotB);
+        slotB.Keys.TryBindKey(0x41, BindableModel.CreateDefault());
+        slotB.SetIsCollapsed(true);
+        slot.SetIsDisabled(true);
         list.Configs.TrySelect("c2");
-        Check("configs: switching swaps every slot's keys", slot.SelectedConfig == cfg2 && !slotB.SelectedConfig!.Keybinds.ContainsKey(0x41));
+        Check("configs: switching shows the other config's boxes, as that config has them", list.Slots.Count == 1 && list.Slots[0] == slot2
+            && !slot2.IsDisabled && !slot2.IsCollapsed && replaced == 3);
         list.Configs.TrySelect("Default");
-        Check("configs: and back", slot.SelectedConfig == cfg && slotB.SelectedConfig!.Keybinds.ContainsKey(0x41));
+        Check("configs: and back", list.Slots.SequenceEqual(new[] { slot, slotB }) && slot.IsDisabled && slotB.IsCollapsed && slotB.Keys.Keybinds.ContainsKey(0x41));
+        slot.SetIsDisabled(false);
         var listJson = JsonSerializer.Serialize(list);
         var listLoaded = JsonSerializer.Deserialize<InputListModel>(listJson)!;
-        Check("configs: saved and loaded with the one in use, each slot finds its keys by id", listLoaded.Configs.SelectedName == "Default"
-            && listLoaded.Configs.Names.SequenceEqual(new[] { "Default", "c2" }) && listLoaded.Slots[1].SelectedConfig!.Keybinds.ContainsKey(0x41)
-            && listLoaded.Slots[0].SelectedConfig!.Keybinds.ContainsKey(0x54) && JsonSerializer.Serialize(listLoaded) == listJson);
+        Check("configs: saved and loaded, each with its own boxes, the one in use too", listLoaded.Configs.SelectedName == "Default"
+            && listLoaded.Configs.Names.SequenceEqual(new[] { "Default", "c2" }) && listLoaded.Slots.Count == 2 && listLoaded.Slots[1].Keys.Keybinds.ContainsKey(0x41)
+            && listLoaded.Slots[1].IsCollapsed && listLoaded.Slots[0].Keys.Keybinds.ContainsKey(0x54) && listLoaded.Configs.Find("c2")!.Slots.Count == 1
+            && !listJson.Contains("\"id\"") && JsonSerializer.Serialize(listLoaded) == listJson);
+        int saves = 0;
+        list.Changed += () => saves++;
+        slotB.SetIsCollapsed(false);
+        slotB.Keys.TryBindKey(0x42, BindableModel.CreateDefault());
+        Check("configs: a box's settings and keys are saved changes", saves == 2);
         list.TryDeleteSlot(slotB);
-        Check("configs: a deleted slot's keys go, in every config", list.Configs.Items.All(c => !c.SlotKeybinds.ContainsKey(slotB.Id)));
-        Check("configs: deleting the last config leaves the keyboards with no keys", list.Configs.TryDelete("c2") && list.Configs.TryDelete("Default")
-            && list.Configs.Items.Count == 0 && slot.SelectedConfig == null);
-        list.CreateSlot(out var slotC);
-        Check("configs: with none, a new slot has no keys either, the first config gives them some", slotC.SelectedConfig == null
-            && list.Configs.TryCreate("Fresh") && slotC.SelectedConfig != null && slotC.SelectedConfig.Keybinds.Count == 0 && slot.SelectedConfig!.Keybinds.Count == 0);
+        Check("configs: a deleted box goes, with its keys", list.Slots.SequenceEqual(new[] { slot }) && saves == 3);
+        Check("configs: deleting the last config leaves no boxes", list.Configs.TryDelete("c2") && list.Configs.TryDelete("Default")
+            && list.Configs.Items.Count == 0 && list.Slots.Count == 0);
+        Check("configs: with none, no box can be added; a first config starts with none", !list.TryCreateSlot(out _)
+            && list.Configs.TryCreate("Fresh") && list.Slots.Count == 0 && list.TryCreateSlot(out _) && list.Slots.Count == 1);
 
         // either side: Shift / Ctrl / Alt typed by name mean either, a side's own code only that side
         Down("dev1", InputDevices.RightCtrl);
@@ -167,7 +181,7 @@ internal static partial class EngineChecks
         var kbA = new InputDeviceModel("pathA", "Keys", "Maker", 1, 2);
         var kbB = new InputDeviceModel("pathB", "Keys", "Maker", 3, 4);
         plug.AttachDevices(new List<InputDeviceModel> { kbA, kbB });
-        plug.CreateSlot(out var plugSlot);
+        plug.TryCreateSlot(out var plugSlot);
         plugSlot.TrySetSelectedDevice(kbA);
         int devicesChanged = 0;
         plug.DevicesChanged += () => devicesChanged++;
@@ -194,7 +208,7 @@ internal static partial class EngineChecks
             && new[] { InputDevices.MouseLeft, InputDevices.MouseBack, InputDevices.WheelUp, InputDevices.WheelRight, InputDevices.PadA, InputDevices.PadUp, InputDevices.RightStickLeft }.All(code => allKeys.Any(k => k.VK == code))
             && allKeys.Count == 0xFE - 3 && allKeys.Any(k => k.VK == 0x07 && k.Label == "0x07")
             && allKeys.Select(k => k.VK).Distinct().Count() == allKeys.Count && allKeys.Any(k => k.VK == InputDevices.RightShift));
-        var layoutConfig = plugSlot.SelectedConfig!;
+        var layoutConfig = plugSlot.Keys;
         layoutConfig.TryBindKey(0x7C, BindableModel.CreateDefault());
         var layoutView = new InputSlotViewModel(plugSlot, plug, input, new DeviceMenus([]));
         Check("layouts: the slot shows every key code", layoutView.Keys.Count == allKeys.Count && layoutView.Keys.Single(k => k.VK == 0x7C).IsBound);
@@ -279,7 +293,7 @@ internal static partial class EngineChecks
 
         var keyboardDevice = new StreamAssist.Components.Input.Model.InputDeviceModel("kb", "Keys", "Maker", 1, 1);
         var mouseDevice = new StreamAssist.Components.Input.Model.InputDeviceModel("ms", "Mouse", "Maker", 1, 1, StreamAssist.Components.Input.Model.DeviceKind.Mouse);
-        var mouseBox = new InputSlotModel([keyboardDevice, mouseDevice], 99, InputSlotModel.MouseLayout);
+        var mouseBox = new InputSlotModel([keyboardDevice, mouseDevice], InputSlotModel.MouseLayout);
         Check("input: a mouse box takes a mouse, not a keyboard", !mouseBox.TrySetSelectedDevice(keyboardDevice) && mouseBox.TrySetSelectedDevice(mouseDevice)
             && mouseBox.SelectedDevice == mouseDevice && mouseBox.DeviceKind == StreamAssist.Components.Input.Model.DeviceKind.Mouse);
         // microphones
@@ -299,16 +313,16 @@ internal static partial class EngineChecks
             Decide(false, -30, 0) == (true, true) && Decide(false, -50, 0) == (false, false)
             && Decide(true, -50, 200) == (true, false) && Decide(true, -50, 400) == (false, false));
         var micDevice = new StreamAssist.Components.Input.Model.InputDeviceModel("{mic}", "Voicemeeter Out B1", "Audio", 0, 0, StreamAssist.Components.Input.Model.DeviceKind.Microphone);
-        var micBox = new InputSlotModel([micDevice, keyboardDevice], 97, InputSlotModel.MicrophoneLayout);
+        var micBox = new InputSlotModel([micDevice, keyboardDevice], InputSlotModel.MicrophoneLayout);
         Check("mic: a microphone box takes a microphone, its threshold and hold are checked",
             micBox.TrySetSelectedDevice(micDevice) && !micBox.TrySetSelectedDevice(keyboardDevice) && micDevice.GetDisplayLabel() == "Voicemeeter Out B1"
             && micBox.TrySetMicThreshold(-42) && !micBox.TrySetMicThreshold(5) && !micBox.TrySetMicHold(-1) && micBox.TrySetMicHold(500)
             && micBox.MicThreshold == -42 && micBox.MicHold == 500);
         var micJson = JsonSerializer.Serialize(micBox);
         Check("mic: only a microphone box saves a threshold and hold", micJson.Contains("\"micThreshold\":-42") && micJson.Contains("\"micHold\":500")
-            && !JsonSerializer.Serialize(new InputSlotModel([], 96)).Contains("micThreshold"));
+            && !JsonSerializer.Serialize(new InputSlotModel([])).Contains("micThreshold"));
 
-        var genericBox = new InputSlotModel([keyboardDevice, mouseDevice], 98, InputSlotModel.AllKeysLayout);
+        var genericBox = new InputSlotModel([keyboardDevice, mouseDevice], InputSlotModel.AllKeysLayout);
         var menus = new DeviceMenus([mouseDevice, keyboardDevice]);
         Check("input: a Generic box takes any device, its dropdown lists all of them (keyboards first)",
             genericBox.DeviceKind == null && genericBox.TrySetSelectedDevice(mouseDevice) && genericBox.TrySetSelectedDevice(keyboardDevice)

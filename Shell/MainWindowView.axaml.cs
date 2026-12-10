@@ -41,8 +41,18 @@ public partial class MainWindowView : Window
         ApplyLayoutMode(_viewModel.WindowLayout.Mode);
 
         PositionChanged += OnWindowPositionChanged;
+        _viewModel.PropertyChanged += OnViewModelPropertyChanged;
         _viewModel.WindowLayout.BoundsChanged += OnLayoutBoundsChanged;
         _viewModel.WindowLayout.ModeChanged += OnLayoutModeChanged;
+    }
+
+
+
+    // another tab is shown: the one hidden is kept, so nothing on it may keep the keyboard (typing would go into a box
+    // you can't see); a box losing focus commits what was typed, as leaving it does
+    private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainWindowViewModel.ActiveContent)) FocusManager?.Focus(null);
     }
 
 
@@ -188,6 +198,9 @@ public partial class MainWindowView : Window
         // init keyboard hook from window handle
         nint hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (hwnd != IntPtr.Zero) _viewModel.InputComponentManager.InitHwnd(hwnd);
+
+        // every tab made now rather than the first time it's opened (startup takes that long instead)
+        _viewModel.PrepareEveryTab(UpdateLayout);
     }
 
 

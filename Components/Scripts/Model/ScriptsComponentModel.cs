@@ -73,6 +73,12 @@ public sealed class ScriptsComponentModel : IDisposable
 
 
 
+    // every script's binding in the config in use, e.g. for a script finding one by label
+    public IEnumerable<BindableModel> BindablesInUse() =>
+        _configs.Selected?.Scripts.Select(script => script.Bindable).OfType<BindableModel>() ?? [];
+
+
+
     // a script of the config in use by name (the error is for the block to log)
     public bool TryFindScript(string name, out ScriptModel script, out string error)
     {

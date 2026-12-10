@@ -9,7 +9,7 @@ namespace StreamAssist.Components.Widgets.Background;
 
 
 
-// picks a random clip of a channel for a clip widget (the Play Clip block, and the widget box's Play Clip through the
+// picks a random clip of a channel for a clip widget (the Play Clip block, and the widget box's Add to Queue through the
 // WidgetManager): of its clips no longer than the widget's Max Length, one of the Top most viewed
 public static class ClipPicker
 {

@@ -3,6 +3,8 @@ using StreamAssist.Components.Audio.Background;
 using StreamAssist.Components.Audio.Model;
 using StreamAssist.Components.Chatbot.Background;
 using StreamAssist.Components.Chatbot.Model;
+using StreamAssist.Components.Discord.Background;
+using StreamAssist.Components.Discord.Model;
 using StreamAssist.Components.OBS.Background;
 using StreamAssist.Components.OBS.Model;
 using StreamAssist.Components.Spotify.Background;
@@ -19,7 +21,7 @@ namespace StreamAssist.Components.Connections.UI;
 
 // the Connections tab: every outside program/service the app talks to, with its login details and status
 // (no side or bottom panel). Connecting / disconnecting only goes through the models, the managers listen to them.
-public partial class ConnectionsComponentViewModel : ViewModelBase
+public partial class ConnectionsComponentViewModel : ViewModelBase, ICommitOnLeave
 {
     // private
 
@@ -33,6 +35,8 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
     private readonly ObsManager _obsManager;
     private readonly SpotifyComponentModel _spotifyModel;
     private readonly SpotifyManager _spotifyManager;
+    private readonly DiscordComponentModel _discordModel;
+    private readonly DiscordManager _discordManager;
     private readonly WidgetsComponentModel _widgetsModel;
     private readonly WidgetManager _widgetManager;
     private readonly ConnectionRowViewModel _twitchStreamer;
@@ -40,6 +44,7 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
     private readonly ConnectionRowViewModel _voicemeeter;
     private readonly ConnectionRowViewModel _obs;
     private readonly ConnectionRowViewModel _spotify;
+    private readonly ConnectionRowViewModel _discord;
     private readonly ConnectionRowViewModel _widgets;
 
     [ObservableProperty] private string _clientIdInput;
@@ -47,6 +52,9 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
     [ObservableProperty] private string _obsAddressInput;
     [ObservableProperty] private string _obsPasswordInput;
     [ObservableProperty] private string _spotifyClientIdInput;
+    [ObservableProperty] private string _discordClientIdInput;
+    [ObservableProperty] private string _discordClientSecretInput;
+    [ObservableProperty] private string _discordWebhookInput;
     [ObservableProperty] private string _widgetPortInput;
 
 
@@ -61,6 +69,8 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
     public ConnectionRowViewModel Obs => _obs;
     public ConnectionRowViewModel Spotify => _spotify;
     public string SpotifyRedirectUri => SpotifyComponentModel.RedirectUri;
+    public ConnectionRowViewModel Discord => _discord;
+    public string DiscordRedirectUri => DiscordComponentModel.RedirectUri;
     public ConnectionRowViewModel Widgets => _widgets;
     public string WidgetAddress => $"http://127.0.0.1:{_widgetsModel.Port}/widget/<name>"; // what a widget's Copy URL gives
 
@@ -72,13 +82,13 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
 
     public static ConnectionsComponentViewModel ActivateTab(ChatbotComponentModel chatbotModel, ChatbotManager chatbotManager,
         AudioComponentModel audioModel, VoicemeeterManager voicemeeterManager, ObsComponentModel obsModel, ObsManager obsManager,
-        SpotifyComponentModel spotifyModel, SpotifyManager spotifyManager, WidgetsComponentModel widgetsModel, WidgetManager widgetManager,
-        PanelViewModel sidePanel, PanelViewModel bottomPanel)
+        SpotifyComponentModel spotifyModel, SpotifyManager spotifyManager, DiscordComponentModel discordModel, DiscordManager discordManager,
+        WidgetsComponentModel widgetsModel, WidgetManager widgetManager, PanelViewModel sidePanel, PanelViewModel bottomPanel)
     {
         sidePanel.TransferContent(null);
         bottomPanel.TransferContent(null);
 
-        return new(chatbotModel, chatbotManager, audioModel, voicemeeterManager, obsModel, obsManager, spotifyModel, spotifyManager, widgetsModel, widgetManager);
+        return new(chatbotModel, chatbotManager, audioModel, voicemeeterManager, obsModel, obsManager, spotifyModel, spotifyManager, discordModel, discordManager, widgetsModel, widgetManager);
     }
 
 
@@ -89,7 +99,8 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
 
     public ConnectionsComponentViewModel(ChatbotComponentModel chatbotModel, ChatbotManager chatbotManager,
         AudioComponentModel audioModel, VoicemeeterManager voicemeeterManager, ObsComponentModel obsModel, ObsManager obsManager,
-        SpotifyComponentModel spotifyModel, SpotifyManager spotifyManager, WidgetsComponentModel widgetsModel, WidgetManager widgetManager)
+        SpotifyComponentModel spotifyModel, SpotifyManager spotifyManager, DiscordComponentModel discordModel, DiscordManager discordManager,
+        WidgetsComponentModel widgetsModel, WidgetManager widgetManager)
     {
         _chatbotModel = chatbotModel;
         _chatbotManager = chatbotManager;
@@ -99,6 +110,8 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
         _obsManager = obsManager;
         _spotifyModel = spotifyModel;
         _spotifyManager = spotifyManager;
+        _discordModel = discordModel;
+        _discordManager = discordManager;
         _widgetsModel = widgetsModel;
         _widgetManager = widgetManager;
 
@@ -107,6 +120,9 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
         _obsAddressInput = _obsModel.Address;
         _obsPasswordInput = _obsModel.Password;
         _spotifyClientIdInput = _spotifyModel.ClientId;
+        _discordClientIdInput = _discordModel.ClientId;
+        _discordClientSecretInput = _discordModel.ClientSecret;
+        _discordWebhookInput = _discordModel.WebhookUrl;
         _widgetPortInput = _widgetsModel.Port.ToString();
 
         // twitch: the streamer listens to chat and events, the optional bot only sends chat
@@ -151,6 +167,15 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
             () => _spotifyModel.ConnectOnStartup,
             _spotifyModel.SetConnectOnStartup);
 
+        // discord: the Discord app on this computer (mute / deafen); connecting (or retrying) first saves whatever is in
+        // the Client ID / Secret boxes. The webhook box is saved when it's left (posting doesn't need the connection)
+        _discord = new("Discord App",
+            () => (_discordManager.Status, _discordManager.StatusMessage),
+            () => { _discordModel.SetCredentials(DiscordClientIdInput, DiscordClientSecretInput); _discordModel.Reconnect(); },
+            () => _discordModel.SetIsEnabled(false),
+            () => _discordModel.ConnectOnStartup,
+            _discordModel.SetConnectOnStartup);
+
         // widgets: the server their pages (OBS's browser sources) come from; starting (or retrying) first takes the
         // Port box, a port that isn't one puts the saved one back
         _widgets = new("Server",
@@ -169,6 +194,8 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
         _obsManager.StatusChanged += OnObsChanged;
         _spotifyModel.Changed += OnSpotifyChanged;
         _spotifyManager.StatusChanged += OnSpotifyChanged;
+        _discordModel.Changed += OnDiscordChanged;
+        _discordManager.StatusChanged += OnDiscordChanged;
         _widgetsModel.Changed += OnWidgetsChanged;
         _widgetManager.StatusChanged += OnWidgetsChanged;
     }
@@ -207,6 +234,14 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
 
 
 
+    private void OnDiscordChanged()
+    {
+        _discord.Refresh();
+        DiscordWebhookInput = _discordModel.WebhookUrl;
+    }
+
+
+
     private void OnWidgetsChanged()
     {
         _widgets.Refresh();
@@ -221,6 +256,11 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
 
 
     private void CommitCredentials() => _chatbotModel.SetCredentials(ClientIdInput, ClientSecretInput);
+
+
+
+    // the boxes with the Commit class, when one is left: only the discord webhook (posting doesn't need Connect)
+    public void Commit() => _discordModel.SetWebhookUrl(DiscordWebhookInput);
 
 
 
@@ -246,6 +286,8 @@ public partial class ConnectionsComponentViewModel : ViewModelBase
         _obsManager.StatusChanged -= OnObsChanged;
         _spotifyModel.Changed -= OnSpotifyChanged;
         _spotifyManager.StatusChanged -= OnSpotifyChanged;
+        _discordModel.Changed -= OnDiscordChanged;
+        _discordManager.StatusChanged -= OnDiscordChanged;
         _widgetsModel.Changed -= OnWidgetsChanged;
         _widgetManager.StatusChanged -= OnWidgetsChanged;
     }

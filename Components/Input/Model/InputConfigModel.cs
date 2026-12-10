@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json.Serialization;
 using StreamAssist.Components.Blocks.Model;
 
@@ -8,8 +7,9 @@ namespace StreamAssist.Components.Input.Model;
 
 
 
-// one config of the Input tab: every keyboard slot's keys (by the slot's id). Switching configs swaps every
-// keyboard's keys at once (see InputListModel.Configs). A slot's keys are made when it's first shown in this config
+// one config of the Input tab: its own input device boxes, top to bottom, each with its device, layout, on / off,
+// collapsed and keys. Switching configs swaps the whole list (see InputListModel.Configs), so configs can have
+// different boxes. Only the list changes which boxes it has (through its Try methods, which keep the rules)
 public sealed class InputConfigModel : INamedConfig
 {
     // private
@@ -17,7 +17,7 @@ public sealed class InputConfigModel : INamedConfig
 
 
     private string _name;
-    private readonly Dictionary<int, KeybindConfigModel> _slotKeybinds;
+    private readonly List<InputSlotModel> _slots;
 
 
 
@@ -26,7 +26,7 @@ public sealed class InputConfigModel : INamedConfig
 
 
     [JsonIgnore] public string Name => _name;
-    [JsonIgnore] public IReadOnlyDictionary<int, KeybindConfigModel> SlotKeybinds => _slotKeybinds;
+    [JsonIgnore] public IReadOnlyList<InputSlotModel> Slots => _slots;
 
 
 
@@ -41,15 +41,14 @@ public sealed class InputConfigModel : INamedConfig
         set => _name = value;
     }
 
-    // by slot id, each key code to its binding (boxes with no keys bound aren't saved)
-    [JsonInclude] [JsonPropertyName("slotKeybinds")]
-    private Dictionary<int, Dictionary<ushort, BindableModel>> JsonSlotKeybinds
+    [JsonInclude] [JsonPropertyName("slots")]
+    private List<InputSlotModel> JsonSlots
     {
-        get => _slotKeybinds.Where(k => k.Value.Keybinds.Count > 0).ToDictionary(k => k.Key, k => k.Value.Keybinds.ToDictionary());
+        get => _slots;
         set
         {
-            foreach (var (slotId, keybinds) in value)
-                Add(slotId, new KeybindConfigModel(_name, keybinds));
+            foreach (var slot in value)
+                Insert(slot, _slots.Count);
         }
     }
 
@@ -59,7 +58,7 @@ public sealed class InputConfigModel : INamedConfig
 
 
 
-    public event Action? Changed;
+    public event Action? Changed; // anything in it (saved)
 
 
 
@@ -70,7 +69,7 @@ public sealed class InputConfigModel : INamedConfig
     public InputConfigModel()
     {
         _name = "";
-        _slotKeybinds = [];
+        _slots = [];
     }
 
 
@@ -89,25 +88,38 @@ public sealed class InputConfigModel : INamedConfig
 
 
 
-    // a slot's keys in this config, empty ones made the first time they're asked for
-    public KeybindConfigModel ForSlot(int slotId)
-    {
-        if (_slotKeybinds.TryGetValue(slotId, out var keys)) return keys;
+    public int IndexOf(InputSlotModel slot) => _slots.IndexOf(slot);
 
-        keys = new KeybindConfigModel(_name, null);
-        Add(slotId, keys);
-        return keys;
+
+
+    // the list's (InputListModel) changes to the boxes, already checked there
+
+    internal void Insert(InputSlotModel slot, int index)
+    {
+        _slots.Insert(index, slot);
+        slot.Changed += OnSlotChanged;
+        Changed?.Invoke();
     }
 
 
 
-    // a slot was deleted: its keys go with it
-    public void RemoveSlot(int slotId)
+    internal void Move(int from, int to)
     {
-        if (!_slotKeybinds.Remove(slotId, out var keys)) return;
+        var slot = _slots[from];
+        _slots.RemoveAt(from);
+        _slots.Insert(to, slot);
+        Changed?.Invoke();
+    }
 
-        UnsubscribeFromKeys(keys);
-        keys.Dispose();
+
+
+    // taken out and disposed (its keys' bindings go with it)
+    internal void Remove(InputSlotModel slot)
+    {
+        if (!_slots.Remove(slot)) return;
+
+        slot.Changed -= OnSlotChanged;
+        slot.Dispose();
         Changed?.Invoke();
     }
 
@@ -117,62 +129,7 @@ public sealed class InputConfigModel : INamedConfig
 
 
 
-    private void OnKeyBound(ushort _, BindableModel bindable)
-    {
-        bindable.Changed += OnContentsChanged;
-        Changed?.Invoke();
-    }
-
-
-
-    private void OnKeyUnbound(ushort _, BindableModel bindable)
-    {
-        bindable.Changed -= OnContentsChanged;
-        Changed?.Invoke();
-    }
-
-
-
-    private void OnContentsChanged() => Changed?.Invoke();
-
-
-
-    // helpers
-
-
-
-    private void Add(int slotId, KeybindConfigModel keys)
-    {
-        if (_slotKeybinds.Remove(slotId, out var old))
-        {
-            UnsubscribeFromKeys(old);
-            old.Dispose();
-        }
-
-        _slotKeybinds[slotId] = keys;
-        SubscribeToKeys(keys);
-    }
-
-
-
-    // a bindable raises Changed for anything inside it, so one subscription covers its whole block tree
-    private void SubscribeToKeys(KeybindConfigModel keys)
-    {
-        keys.KeyBound += OnKeyBound;
-        keys.KeyUnbound += OnKeyUnbound;
-        foreach (var bindable in keys.Keybinds.Values)
-            bindable.Changed += OnContentsChanged;
-    }
-
-
-
-    private void UnsubscribeFromKeys(KeybindConfigModel keys)
-    {
-        keys.KeyBound -= OnKeyBound;
-        keys.KeyUnbound -= OnKeyUnbound;
-        foreach (var bindable in keys.Keybinds.Values)
-            bindable.Changed -= OnContentsChanged;
-    }
+    private void OnSlotChanged() => Changed?.Invoke();
 
 
 
@@ -182,12 +139,12 @@ public sealed class InputConfigModel : INamedConfig
 
     public void Dispose()
     {
-        foreach (var keys in _slotKeybinds.Values)
+        foreach (var slot in _slots)
         {
-            UnsubscribeFromKeys(keys);
-            keys.Dispose();
+            slot.Changed -= OnSlotChanged;
+            slot.Dispose();
         }
 
-        _slotKeybinds.Clear();
+        _slots.Clear();
     }
 }

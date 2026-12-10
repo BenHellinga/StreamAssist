@@ -47,9 +47,10 @@ public static class WidgetBindingSelection
 
 
 // an Image Party box's settings (canvas size, randomness, size and speed multipliers for every item), its When Corner
-// Hit bind box, its items (a row each: file, Browse…, size, speed, muted for a video; the empty last row adds one, emptying a
-// file removes it) and its preview: the canvas with everything bouncing (an image as it is, a gif's first frame, a
-// video as a box with its name). Typed values apply when their box is left, a refused one is put back
+// Hit bind box, its Items heading (Clear, Add Item, Parameters: the add settings, a row each: file and Browse…, size,
+// speed, how long, how many copies; the boxes keep what was typed, for another), its items (a row each: file, size, speed, time left, remove) and its preview: the canvas with
+// everything bouncing (an image as it is, a gif's first frame). Typed values apply when their box is left, a refused one
+// is put back
 public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLeave
 {
     // private
@@ -64,6 +65,13 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
     [ObservableProperty] private string _speedMultiplierInput;
     [ObservableProperty] private string _randomnessInput;
     [ObservableProperty] private string _sizeMultiplierInput;
+    [ObservableProperty] private string _newFileInput;
+    [ObservableProperty] private string _newSizeInput;
+    [ObservableProperty] private string _newSpeedInput;
+    [ObservableProperty] private string _newSecondsInput; // empty: until it's removed
+    [ObservableProperty] private string _newCountInput;
+    [ObservableProperty] private bool _isEmpty; // clear dimmed
+    [ObservableProperty] private bool _isParametersOpen; // the add settings show
     [ObservableProperty] private PartyPreviewFrame _previewFrame;
 
 
@@ -93,6 +101,11 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
         _speedMultiplierInput = "";
         _randomnessInput = "";
         _sizeMultiplierInput = "";
+        _newFileInput = "";
+        _newSizeInput = Format(ImagePartyWidget.DefaultSize);
+        _newSpeedInput = Format(ImagePartyWidget.DefaultSpeed);
+        _newSecondsInput = "";
+        _newCountInput = "1";
         _previewFrame = Frame();
         ShowSettings();
         SyncRows();
@@ -122,6 +135,45 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
 
 
 
+    // the add row: that many copies of the file, each the size and speed typed, for the time typed (empty: until removed)
+    [RelayCommand]
+    private void OnAddPressed()
+    {
+        if (!TryRead(NewSizeInput, "size", out var size) || !TryRead(NewSpeedInput, "speed", out var speed) || !TryRead(NewSecondsInput, "time", out var seconds)) return;
+        if (!int.TryParse(NewCountInput.Trim(), out var count) || count < 1)
+        {
+            AppLog.WriteError($"can't add to image party '{_party.Name}', '{NewCountInput.Trim()}' copies isn't a whole number from 1");
+            return;
+        }
+
+        if (!System.IO.File.Exists(AppPaths.TryResolveAsset(NewFileInput, out var full, out _) ? full : ""))
+        {
+            AppLog.WriteError($"can't add to image party '{_party.Name}', no file '{NewFileInput.Trim()}' in assets");
+            return;
+        }
+        _party.TryAddItems(NewFileInput, Enumerable.Repeat((seconds, size, speed), count).ToList());
+    }
+
+
+
+    [RelayCommand]
+    private async Task OnBrowseNewPressed()
+    {
+        var (path, error) = await AssetPicker.PickAsync("Select an image or gif (inside assets)");
+        if (error != "") AppLog.WriteError(error);
+        if (path != null) NewFileInput = path;
+    }
+
+
+
+    [RelayCommand] private void OnClearPressed() => _party.ClearItems();
+
+
+
+    [RelayCommand] private void OnParametersTogglePressed() => IsParametersOpen = !IsParametersOpen;
+
+
+
     // model events
 
 
@@ -134,7 +186,11 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
 
 
 
-    private void OnPartyLiveChanged() => PreviewFrame = Frame();
+    private void OnPartyLiveChanged()
+    {
+        PreviewFrame = Frame();
+        foreach (var row in Rows) row.ShowLeft();
+    }
 
 
 
@@ -156,7 +212,7 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
     private PartyPreviewFrame Frame()
     {
         var items = _party.Frame();
-        foreach (var item in items.Where(i => !i.IsVideo && !_bitmaps.ContainsKey(i.Path))) _bitmaps[item.Path] = Load(item.Path);
+        foreach (var item in items.Where(i => !_bitmaps.ContainsKey(i.Path))) _bitmaps[item.Path] = Load(item.Path);
         return new(_party.CanvasWidth, _party.CanvasHeight, items, _bitmaps);
     }
 
@@ -195,12 +251,31 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
             if (at >= 0) Rows.Move(at, i);
             else Rows.Insert(i, new PartyItemRowViewModel(_party, items[i]));
         }
+        IsEmpty = Rows.Count == 0;
+        PreviewFrame = Frame();
     }
 
 
 
     private static bool TryParse(string text, out double value) =>
         double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+
+
+    // an add row's box: empty is null (the default; for the time, until it's removed), anything else must be a number
+    private bool TryRead(string text, string what, out double? value)
+    {
+        value = null;
+        if (text.Trim() == "") return true;
+        if (TryParse(text, out var number))
+        {
+            value = number;
+            return true;
+        }
+
+        AppLog.WriteError($"can't add to image party '{_party.Name}', {what} '{text.Trim()}' isn't a number");
+        return false;
+    }
 
 
 
@@ -230,8 +305,7 @@ public sealed record PartyPreviewFrame(int CanvasWidth, int CanvasHeight, IReadO
 
 
 
-// one item's row: its file (typed, applied when the box is left; or picked with Browse…), its size, its speed and, for a
-// video, muted. The empty last row adds one, emptying a file removes it
+// one item's row: its file, its size and speed (typed, applied when the box is left), the time it has left, and remove
 public sealed partial class PartyItemRowViewModel : ViewModelBase, ICommitOnLeave
 {
     // private
@@ -241,12 +315,9 @@ public sealed partial class PartyItemRowViewModel : ViewModelBase, ICommitOnLeav
     private readonly ImagePartyWidget _party;
     private readonly PartyItem _item;
 
-    [ObservableProperty] private string _pathInput;
     [ObservableProperty] private string _sizeInput;
     [ObservableProperty] private string _speedInput;
-    [ObservableProperty] private bool _muted;
-    [ObservableProperty] private bool _hasPath;
-    [ObservableProperty] private bool _isVideo;
+    [ObservableProperty] private string _left;
 
 
 
@@ -255,6 +326,7 @@ public sealed partial class PartyItemRowViewModel : ViewModelBase, ICommitOnLeav
 
 
     public PartyItem Item => _item;
+    public string Name => System.IO.Path.GetFileName(_item.Path);
 
 
 
@@ -266,10 +338,11 @@ public sealed partial class PartyItemRowViewModel : ViewModelBase, ICommitOnLeav
     {
         _party = party;
         _item = item;
-        _pathInput = "";
         _sizeInput = "";
         _speedInput = "";
+        _left = "";
         Show();
+        ShowLeft();
 
         _item.Changed += Show;
     }
@@ -282,29 +355,22 @@ public sealed partial class PartyItemRowViewModel : ViewModelBase, ICommitOnLeav
 
     public void Commit()
     {
-        if (PathInput.Trim() != _item.Path) _party.SetItemPath(_item, PathInput);
-        if (!_item.IsEmpty && (!double.TryParse(SizeInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var size) || !_party.TrySetItemSize(_item, size)))
+        if (!double.TryParse(SizeInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var size) || !_party.TrySetItemSize(_item, size))
             SizeInput = Format(_item.Size);
-        if (!_item.IsEmpty && (!double.TryParse(SpeedInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var speed) || !_party.TrySetItemSpeed(_item, speed)))
+        if (!double.TryParse(SpeedInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var speed) || !_party.TrySetItemSpeed(_item, speed))
             SpeedInput = Format(_item.Speed);
     }
 
 
 
-    partial void OnMutedChanged(bool value)
-    {
-        if (value != _item.Muted) _party.SetItemMuted(_item, value);
-    }
+    [RelayCommand] private void OnRemovePressed() => _party.RemoveItem(_item);
 
 
 
-    [RelayCommand]
-    private async Task OnBrowsePressed()
-    {
-        var (path, error) = await AssetPicker.PickAsync("Select an image, gif or video (inside assets)");
-        if (error != "") AppLog.WriteError(error);
-        if (path != null) _party.SetItemPath(_item, path);
-    }
+    // the time it has left, to the second ("Stays" until it's removed)
+    public void ShowLeft() => Left = _item.SecondsLeft(_party.Time) is { } seconds
+        ? TimeSpan.FromSeconds(Math.Ceiling(seconds)).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture)
+        : "Stays";
 
 
 
@@ -314,12 +380,8 @@ public sealed partial class PartyItemRowViewModel : ViewModelBase, ICommitOnLeav
 
     private void Show()
     {
-        PathInput = _item.Path;
         SizeInput = Format(_item.Size);
         SpeedInput = Format(_item.Speed);
-        Muted = _item.Muted;
-        HasPath = !_item.IsEmpty;
-        IsVideo = _item.IsVideo;
     }
 
 

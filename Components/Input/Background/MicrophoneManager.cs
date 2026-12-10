@@ -147,7 +147,7 @@ public sealed class MicrophoneManager : IDisposable
             if (isTalking == slot.IsTalking) continue;
 
             slot.SetIsTalking(isTalking);
-            if (slot.IsDisabled || slot.SelectedConfig?.Keybinds.GetValueOrDefault(InputDevices.Talking) is not { } binding) continue;
+            if (slot.IsDisabled || slot.Keys.Keybinds.GetValueOrDefault(InputDevices.Talking) is not { } binding) continue;
 
             if (isTalking) binding.TriggerStart();
             else binding.TriggerStop();

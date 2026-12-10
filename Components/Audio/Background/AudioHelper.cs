@@ -101,6 +101,21 @@ public static class AudioHelper
 
 
 
+    // samples made as they play (e.g. an alert's sound, faded with its picture), ready to play on a device (null if the
+    // device isn't there, logged). It owns source (what the samples are read from) and disposes it
+    public static SoundPlayback? TryOpenSamples(ISampleProvider samples, IDisposable source, string? deviceName)
+    {
+        if (!TryGetDeviceByString(deviceName, out var device))
+        {
+            source.Dispose();
+            return null;
+        }
+
+        return new SoundPlayback(device, samples.ToWaveProvider(), source);
+    }
+
+
+
     private static bool IsSound(string file) =>
         new[] { ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma" }.Contains(System.IO.Path.GetExtension(file).ToLowerInvariant());
 

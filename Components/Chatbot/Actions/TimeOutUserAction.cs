@@ -14,7 +14,7 @@ public class TimeOutUserAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Time Out User";
-    [JsonIgnore] public override string Description => "Times a user out of your chat for some seconds (1 to 1209600, two weeks). User is their login name, {userLogin} is whoever triggered this. The bot (or you) has to be a moderator. Twitch actions wait their turn, one per second.";
+    [JsonIgnore] public override string Description => "Times a user out of your chat for some seconds (1 to 1209600, two weeks). User is their name, {user} is whoever triggered this. The bot (or you) has to be a moderator. Twitch actions wait their turn, one per second.";
     [JsonIgnore] public override string? Subgroup => "Moderation";
 
 
@@ -79,7 +79,7 @@ public class TimeOutUserAction : ActionBlock
         _slots = [_user, _seconds, _reason];
 
         // whoever triggered it, for a minute (a new block starts with these, a saved one loads its own)
-        _user.SetText("{userLogin}");
+        _user.SetText("{user}");
         _seconds.SetText("60");
 
         TrackSlots();

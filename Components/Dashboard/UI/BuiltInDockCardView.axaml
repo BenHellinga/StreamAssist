@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Dashboard.UI.BuiltInDockCardView"
+             x:DataType="ui:BuiltInDockCardViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Dashboard.UI"
+        xmlns:s="using:StreamAssist.Styles">
+
+    <!-- a built-in dock in the dock list, looks like a dock card; dimmed while the dashboard shows it (it doesn't drag) -->
+
+    <Border Classes="Panel" Classes.Draggable="{Binding !IsPlaced}" PointerPressed="OnPointerPressed"
+            Opacity="{Binding IsPlaced, Converter={x:Static ui:DockView.DimWhenTrue}}">
+        <StackPanel>
+            <TextBlock Classes="Label" Text="{Binding Name}" Margin="{s:Gap CardTitleMargin}"/>
+            <TextBlock Classes="Description" Text="{Binding Description}" Margin="{s:Gap CardBodyMargin}"
+                       MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+    </Border>
+
+</UserControl>

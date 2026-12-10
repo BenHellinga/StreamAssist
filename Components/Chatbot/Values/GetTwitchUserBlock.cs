@@ -95,7 +95,7 @@ public class GetTwitchUserBlock : AdaptableValueBlock
         _setting = new("Setting", GetSettingMenuItems, "Account Age Days");
         _user = new("User");
         _slots = [_setting, _user];
-        _user.SetText("{userLogin}");
+        _user.SetText("{user}");
 
         _setting.TextChanged += OnSettingPicked;
         TrackSlots();

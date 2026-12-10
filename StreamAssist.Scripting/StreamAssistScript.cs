@@ -11,7 +11,7 @@ namespace StreamAssist.Scripting;
 /// <summary>
 /// A binding written in C#: the app makes a new one each time its trigger fires and calls <see cref="RunAsync"/>
 /// (a key or microphone also calls <see cref="OnReleasedAsync"/> when it's let go). Everything the app can do is on
-/// its properties: <see cref="Twitch"/>, <see cref="Obs"/>, <see cref="Spotify"/>, <see cref="Voicemeeter"/>,
+/// its properties: <see cref="Twitch"/>, <see cref="Obs"/>, <see cref="Spotify"/>, <see cref="Discord"/>, <see cref="Voicemeeter"/>,
 /// <see cref="Sound"/>, <see cref="Data"/>, <see cref="Dashboard"/>, <see cref="Widgets"/>, <see cref="Input"/> and
 /// <see cref="App"/>. A failure (a <see cref="StreamAssistException"/> or any other exception) is logged in the
 /// console with this binding's name and ends the run.
@@ -21,7 +21,7 @@ namespace StreamAssist.Scripting;
 /// Loop limit without waiting for anything (await <see cref="WaitAsync(double)"/> in a loop that should keep
 /// going), and a run that takes longer than its Run limit. Runs can happen at the same time (two chat commands at
 /// once): to read and then change a table or variable without another run changing it in between, lock it
-/// (<see cref="IData.LockTableAsync"/>); for data scripts share themselves (a static field), use
+/// (<see cref="IData.LockTableAsync"/>); for your own things (a static field the runs of a script share), use
 /// <see cref="IApp.LockAsync"/>.
 /// </para>
 /// </summary>
@@ -64,8 +64,9 @@ public abstract class StreamAssistScript
 
 
     /// <summary>
-    /// This run's parameters, from what triggered it (e.g. a chat command's <c>user</c>, <c>message</c>, or what its
-    /// Parse Parameter blocks read). The bottom panel's Parameters list shows which ones a binding gets.
+    /// What triggered this run, as text (e.g. a chat command's <c>user</c>, <c>message</c>, or what its Parse Parameter
+    /// blocks read), read-only: keep your own values in local variables. The bottom panel's Parameters list shows which
+    /// ones a binding gets; <c>P</c> has the same ones typed (<c>P.user</c>, <c>P.cost</c>).
     /// </summary>
     protected IParameters Parameters => Current.Parameters;
 
@@ -80,6 +81,24 @@ public abstract class StreamAssistScript
 
     /// <summary>Ends this run quietly, like the Stop block (nothing is logged). Returning from RunAsync does the same.</summary>
     protected void Stop() => throw new ScriptStoppedException();
+
+    /// <summary>
+    /// Writes a line in this script's Output (the bottom panel, with its compiles and errors), e.g. to see what it's
+    /// doing: <c>Print($"cost is {cost}")</c>. Only this session's last lines are kept.
+    /// </summary>
+    protected void Print(object? value) => Current.Print(value?.ToString() ?? "null");
+
+    /// <summary>A random number from min up to max (e.g. an image party copy's size: <c>() => new(Size: Between(100, 300))</c>).</summary>
+    protected static double Between(double min, double max) => min + Random.Shared.NextDouble() * (max - min);
+
+    /// <summary>Writes every parameter this run has in the Output, one per line (<c>user = TestUser</c>).</summary>
+    protected void PrintParameters()
+    {
+        var lines = new List<string>();
+        foreach (var (name, value) in Current.Parameters) lines.Add($"{name} = {value}");
+        lines.Sort(StringComparer.OrdinalIgnoreCase);
+        Current.Print(lines.Count == 0 ? "no parameters" : "parameters:\n  " + string.Join("\n  ", lines));
+    }
 
 
 
@@ -96,6 +115,9 @@ public abstract class StreamAssistScript
     /// <summary>Spotify: playing, queueing, playback settings.</summary>
     protected ISpotify Spotify => Current.Api.Spotify;
 
+    /// <summary>Discord: mute and deafen yourself, post in a channel.</summary>
+    protected IDiscord Discord => Current.Api.Discord;
+
     /// <summary>Voicemeeter: mutes, faders, routing, any setting.</summary>
     protected IVoicemeeter Voicemeeter => Current.Api.Voicemeeter;
 
@@ -108,7 +130,7 @@ public abstract class StreamAssistScript
     /// <summary>The Dashboard's docks: console docks, indicators, timers, sound docks.</summary>
     protected IDashboard Dashboard => Current.Api.Dashboard;
 
-    /// <summary>Widgets on stream: wheels, plinko, image party, mic bounce, clips.</summary>
+    /// <summary>Widgets on stream: wheels, plinko, alerts, clips (queued), image party, mic bounce.</summary>
     protected IWidgets Widgets => Current.Api.Widgets;
 
     /// <summary>Keyboards, mice, controllers and microphones: what's held right now.</summary>
@@ -128,6 +150,7 @@ public interface IScriptRun
     CancellationToken CancellationToken { get; }
     IScriptApi Api { get; }
     Task WaitAsync(TimeSpan time);
+    void Print(string text);
 }
 
 
@@ -138,6 +161,7 @@ public interface IScriptApi
     ITwitch Twitch { get; }
     IObs Obs { get; }
     ISpotify Spotify { get; }
+    IDiscord Discord { get; }
     IVoicemeeter Voicemeeter { get; }
     ISound Sound { get; }
     IData Data { get; }
@@ -149,11 +173,11 @@ public interface IScriptApi
 
 
 
-/// <summary>A run's parameters: named text values, e.g. <c>Parameters["user"]</c>.</summary>
+/// <summary>A run's parameters, read-only: named text values, e.g. <c>Parameters["user"]</c>.</summary>
 public interface IParameters : IEnumerable<KeyValuePair<string, string>>
 {
     /// <summary>A parameter's value; a missing one is an error (use <see cref="Get"/> for one that may not be there).</summary>
-    string this[string name] { get; set; }
+    string this[string name] { get; }
 
     /// <summary>A parameter's value, or <paramref name="fallback"/> if this run doesn't have it.</summary>
     string Get(string name, string fallback = "");

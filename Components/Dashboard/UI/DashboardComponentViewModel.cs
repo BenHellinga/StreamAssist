@@ -24,7 +24,7 @@ public partial class DashboardComponentViewModel : ViewModelBase
     private readonly ConfigBarViewModel _configBar;
     private readonly WindowLayoutModel _layout;
     private readonly DockPaletteViewModel _dockPalette;
-    private readonly BindableEditorViewModel _editor; // lives in the bottom panel, which disposes it
+    private readonly BindableEditorViewModel _editor; // shown in the bottom panel, disposed with the tab (by the main window)
     private DashboardConfigModel? _config; // the one the regions were made from
     private DockButton? _selected; // the button open in the editor
 
@@ -86,13 +86,15 @@ public partial class DashboardComponentViewModel : ViewModelBase
 
 
 
-    public bool CanAcceptNewDock(object? payload) => payload is NewDockPayload && _config is { Layout: null };
+    public bool CanAcceptNewDock(object? payload) => payload is NewDockPayload or BuiltInDockPayload && _config is { Layout: null };
 
 
 
     public void DropNewDock(object? payload)
     {
-        if (CanAcceptNewDock(payload)) _config!.TryAddDock(((NewDockPayload)payload!).Kind);
+        if (!CanAcceptNewDock(payload)) return;
+        if (payload is BuiltInDockPayload builtIn) _config!.TryPlaceBuiltIn(builtIn.Dock);
+        else _config!.TryAddDock(((NewDockPayload)payload!).Kind);
     }
 
 
@@ -220,7 +222,7 @@ public partial class DashboardComponentViewModel : ViewModelBase
 
     private ViewModelBase Build(DashboardConfigModel config, DockLayoutNode node)
     {
-        if (node.IsDock) return new DockViewModel(_model, config, config.Docks.First(d => d.Id == node.DockId));
+        if (node.IsDock) return new DockViewModel(_model, config, config.DockById(node.DockId!)!);
         return new DockSplitViewModel(config, node, node.Children.Select(c => Build(config, c)).ToList());
     }
 

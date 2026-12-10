@@ -59,8 +59,7 @@ internal static partial class EngineChecks
             Write("""
                     public override async Task RunAsync()
                     {
-                        Parameters["seen"] = Parameters["user"] + "!";
-                        App.Log("hello " + Parameters.Get("missing", "fallback"));
+                        App.Log("hello " + Parameters["user"] + " " + Parameters.Get("missing", "fallback"));
                         await WaitAsync(0.01);
                     }
 
@@ -71,9 +70,8 @@ internal static partial class EngineChecks
                     }
                 """);
             var e0 = Errors();
-            var ran = Run();
-            Check("scripts: reads and sets parameters", ran.Parameters.TryGetValue("seen", out var seen) && seen == "joe!");
-            Check("scripts: App.Log prints a line", LastLine().EndsWith("] hello fallback") && Errors() == e0);
+            Run();
+            Check("scripts: reads parameters, App.Log prints a line", LastLine().EndsWith("] hello joe fallback") && Errors() == e0);
             Run(TriggerPhase.Stop);
             Check("scripts: a key's release runs OnReleasedAsync", LastLine().EndsWith("] let go"));
 
@@ -88,6 +86,7 @@ internal static partial class EngineChecks
             var e1 = Errors();
             Run();
             Check("scripts: an exception is logged with its title and line", Errors() == e1 + 1 && LastError().EndsWith("error - Test binding: boom (line 9)"));
+            Check("scripts: and in its Output, without its title", scripts.Output(id)[^1].EndsWith("] error - boom (line 9)"));
             Write("""
                     public override Task RunAsync() => Task.FromResult(Parameters["nope"]);
                 """);
@@ -130,13 +129,36 @@ internal static partial class EngineChecks
             scripts.Compile(id).GetAwaiter().GetResult();
             Check("scripts: a file without a script class doesn't compile", LastError().Contains("no class that extends StreamAssistScript"));
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-            var compileLog = scripts.CompileLog(id);
-            Check("scripts: the compile output has each compile, every error on its own line",
-                compileLog.Any(l => l.EndsWith("] compiled")) && compileLog.Any(l => l.Contains("] error - line 6:")) && compileLog[^1].EndsWith("] error - no class that extends StreamAssistScript"));
+            var output = scripts.Output(id);
+            Check("scripts: the Output has each compile, every error on its own line",
+                output.Any(l => l.EndsWith("] compiled")) && output.Any(l => l.Contains("] error - line 6:")) && output[^1].EndsWith("] error - no class that extends StreamAssistScript"));
             var logChanged = false;
-            scripts.CompileLogChanged += changedId => logChanged |= changedId == id;
-            scripts.ClearCompileLog(id);
-            Check("scripts: clearing the compile output empties it", scripts.CompileLog(id).Count == 0 && logChanged);
+            scripts.OutputChanged += changedId => logChanged |= changedId == id;
+            scripts.ClearOutput(id);
+            Check("scripts: clearing the Output empties it", scripts.Output(id).Count == 0 && logChanged);
+
+            // parameters are read-only; Print and PrintParameters write in the script's Output (not the console)
+            Write("""
+                    public override Task RunAsync() { Parameters["user"] = "x"; return Task.CompletedTask; }
+                """);
+            Check("scripts: parameters can't be set", scripts.GetStatus(id)?.State == ScriptState.Error);
+            Write("""
+                    public override Task RunAsync()
+                    {
+                        Print($"cost is {5}");
+                        Print("two\nlines");
+                        PrintParameters();
+                        return Task.CompletedTask;
+                    }
+                """);
+            scripts.ClearOutput(id);
+            var consoleLines = AppLog.Lines.Count;
+            Run(parameters: new() { ["user"] = "joe", ["cost"] = "5" });
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            var printed = scripts.Output(id);
+            Check("scripts: Print writes in its Output, a line after the first indented", printed.Count == 3 && printed[0].EndsWith("] cost is 5") && printed[1].EndsWith("] two\n           lines"));
+            Check("scripts: PrintParameters lists them sorted", printed.Count == 3 && printed[2].EndsWith("] parameters:\n             cost = 5\n             user = joe"));
+            Check("scripts: Print doesn't write in the console", AppLog.Lines.Count == consoleLines);
 
             // through its binding: only the mode picked runs
             Write("""
@@ -169,12 +191,54 @@ internal static partial class EngineChecks
             Check("scripts: a copied template is renamed into its own namespace",
                 !File.ReadAllText(scripts.PathOf(freshCopy.ScriptId!)).Contains(fresh.ScriptId![1..]) && !File.ReadAllText(scripts.PathOf(fresh.ScriptId!)).Contains("OnReleasedAsync"));
 
+            // typed parameters: P, written from the binding's Parameters list (the script is partial, in its own namespace)
+            var ns = $"Scripts.{char.ToUpperInvariant(id[0])}{id[1..]}";
+            scripts.WriteParameters(id,
+            [
+                new("user", ValueKind.Text, "the chatter's <name>"),
+                new("cost", ValueKind.Int, "points"),
+                new("ratio", ValueKind.Double, "a ratio"),
+                new("isVip", ValueKind.Bool, "vip"),
+                new("event", ValueKind.Text, "a keyword"),
+                new("missing", ValueKind.Text, "never passed"),
+            ]);
+            var generated = Path.Combine(scripts.GeneratedFolder, id + ".cs");
+            Check("scripts: P is written next to the script", File.ReadAllText(generated).Contains("public int cost =>") && File.ReadAllText(generated).Contains("public string @event =>")
+                && File.ReadAllText(generated).Contains("&lt;name&gt;"));
+            File.WriteAllText(scripts.PathOf(id), $$"""
+                // Test binding (written by the app)
+                namespace {{ns}};
+
+                public sealed partial class Script : StreamAssistScript
+                {
+                    public override Task RunAsync()
+                    {
+                        int doubled = P.cost * 2;
+                        App.Log($"P {P.user} {doubled} {P.ratio * 2} {P.isVip} {P.@event} [{P.missing}]");
+                        return Task.CompletedTask;
+                    }
+                }
+                """);
+            scripts.Compile(id).GetAwaiter().GetResult();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Run(parameters: new() { ["user"] = "joe", ["cost"] = "21", ["ratio"] = "0.25", ["isVip"] = "true", ["event"] = "raid" });
+            Check("scripts: P reads each parameter as its kind", LastLine().EndsWith("] P joe 42 0.5 True raid []"));
+            var eP = Errors();
+            Run(parameters: new() { ["user"] = "joe", ["cost"] = "lots" });
+            Check("scripts: a P number that isn't one is an error naming it", Errors() == eP + 1 && LastError().EndsWith("Test binding: parameter 'cost' isn't a whole number ('lots') (line 8)"));
+            var stamp = File.GetLastWriteTimeUtc(generated);
+            scripts.WriteParameters(id, [new("user", ValueKind.Text, "the chatter's <name>"), new("cost", ValueKind.Int, "points"), new("ratio", ValueKind.Double, "a ratio"),
+                new("isVip", ValueKind.Bool, "vip"), new("event", ValueKind.Text, "a keyword"), new("missing", ValueKind.Text, "never passed")]);
+            Check("scripts: P isn't rewritten when it's the same", File.GetLastWriteTimeUtc(generated) == stamp);
+
             // sweeping: files no binding has go to Removed
             File.WriteAllText(scripts.PathOf("orphanscript1"), "// nobody's");
+            File.WriteAllText(Path.Combine(scripts.GeneratedFolder, "orphanscript1.cs"), "// nobody's");
             copy.Dispose();
             scripts.SweepUnused(BindableModel.LiveScriptIds);
             Check("scripts: unused files are moved to Removed, used ones stay", !File.Exists(scripts.PathOf("orphanscript1"))
                 && File.Exists(Path.Combine(scripts.RemovedFolder, "orphanscript1.cs")) && File.Exists(scripts.PathOf(id)));
+            Check("scripts: an unused script's P goes, a used one's stays", !File.Exists(Path.Combine(scripts.GeneratedFolder, "orphanscript1.cs")) && File.Exists(generated));
 
             binding.Dispose();
             fresh.Dispose();

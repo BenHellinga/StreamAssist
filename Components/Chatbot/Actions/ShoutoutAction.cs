@@ -58,7 +58,7 @@ public class ShoutoutAction : ActionBlock
     {
         _user = new("User");
         _slots = [_user];
-        _user.SetText("{userLogin}");
+        _user.SetText("{user}");
 
         TrackSlots();
     }

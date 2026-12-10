@@ -41,8 +41,9 @@ public interface IDashboard
 
 
     /// <summary>
-    /// Starts a timer and carries on straight away. With a dock it shows on that timer dock (where it can be paused or
-    /// stopped); with none it runs in the background. <paramref name="whenDone"/> runs when it runs out (or is finished
+    /// Starts a timer and carries on straight away, on that timer dock (where it can be paused or stopped); with none on
+    /// the built-in Timers dock (it runs even while that isn't on the dashboard). <see cref="Docks.None"/> runs it in the
+    /// background, where nothing shows or stops it. <paramref name="whenDone"/> runs when it runs out (or is finished
     /// early); <paramref name="repeat"/> starts it again each time it ends.
     /// </summary>
     void StartTimer(string? dock, string name, double seconds, Func<Task>? whenDone = null, TimerIfRunning ifRunning = TimerIfRunning.Restart, bool repeat = false);
@@ -55,6 +56,12 @@ public interface IDashboard
 
     /// <summary>Seconds a timer has left (the soonest if several share the name), 0 if none is running.</summary>
     double TimerSecondsLeft(string dock, string name);
+
+    /// <summary>
+    /// A running timer as it is right now (the one ending soonest if several share the name), null if none is running.
+    /// A paused one is still running: it has time left and carries on when it's resumed.
+    /// </summary>
+    TimerInfo? GetTimer(string dock, string name);
 
 
 
@@ -86,3 +93,11 @@ public enum TimerIfRunning
     /// <summary>Starts another one alongside it.</summary>
     RunAnother,
 }
+
+
+
+/// <summary>
+/// A running timer when it was read: <see cref="SecondsLeft"/> of <see cref="TotalSeconds"/> (its length, more after
+/// added time), whether it's paused, and whether it starts again each time it ends.
+/// </summary>
+public sealed record TimerInfo(string Name, double SecondsLeft, double TotalSeconds, bool IsPaused, bool Repeats);

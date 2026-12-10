@@ -436,6 +436,24 @@ public class ChatbotComponentModel : ModelBase
 
 
 
+    // every binding in the chat and events configs in use (chat commands, redeems, stream events), e.g. for a script
+    // finding one by label
+    public IEnumerable<BindableModel> BindablesInUse()
+    {
+        var found = new List<BindableModel>();
+        FindPath(target =>
+        {
+            if (target.Bindable != null) found.Add(target.Bindable);
+            return false; // keep going: every target is visited
+        });
+
+        found.AddRange((Redeems?.Rows ?? []).Select(row => row.Target.Bindable).OfType<BindableModel>());
+        found.AddRange(Events.Select(slot => slot.Target.Bindable).OfType<BindableModel>());
+        return found;
+    }
+
+
+
     // the steps run together (spaces are never implied), e.g. "!pay {user} {amount}"
     public static string FormatCommand(IEnumerable<string> steps) => string.Concat(steps);
 

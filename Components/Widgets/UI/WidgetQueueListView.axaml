@@ -1,0 +1,50 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Widgets.UI.WidgetQueueListView"
+             x:DataType="ui:WidgetQueueListViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Widgets.UI"
+        xmlns:s="using:StreamAssist.Styles">
+
+    <!-- a queue widget's runs in turn: label | Spinning / Paused / Waiting (muted) | remove (the running one: skip). The
+         state column is shared by all rows, so the buttons line up; it scrolls inside the box once it's taller than
+         WidgetListMaxHeight -->
+
+    <Panel>
+        <TextBlock Classes="Description" Text="Nothing queued" IsVisible="{Binding IsEmpty}"/>
+
+        <ScrollViewer MaxHeight="{DynamicResource WidgetListMaxHeight}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      IsVisible="{Binding !IsEmpty}">
+            <ItemsControl ItemsSource="{Binding Rows}" Grid.IsSharedSizeScope="True">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="ui:QueueRowViewModel">
+                        <Grid ColumnSpacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="QueueLabel"/>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="QueueState"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock Grid.Column="0" Classes="Label" Text="{Binding Label}" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                            <TextBlock Grid.Column="1" Classes="Label" Classes.Placeholder="{Binding IsWaiting}" Text="{Binding State}"
+                                       Margin="{s:Gap SmallGapSides}" VerticalAlignment="Center"/>
+
+                            <Button Grid.Column="2" Classes="Square Medium" Command="{Binding RemovePressedCommand}">
+                                <Path Classes="Icon" Data="{StaticResource StopIcon}"/>
+                            </Button>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </Panel>
+
+</UserControl>

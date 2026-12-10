@@ -16,7 +16,7 @@ public class PlaySoundAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Play Sound";
-    [JsonIgnore] public override string Description => "Plays an .mp3 or .wav file. A folder (e.g. Sounds/hype) plays one of its sounds at random. Volume is 0 to 1 (kept to that range), typed or from a block. With no Dock it plays straight away, over anything else, and can't be stopped; naming a sound dock queues it there, to play after the sounds before it, and it can be skipped or stopped.";
+    [JsonIgnore] public override string Description => "Plays an .mp3 or .wav file. A folder (e.g. Sounds/hype) plays one of its sounds at random. Volume is 0 to 1 (kept to that range), typed or from a block. It goes to the sound dock named in Dock (empty: the built-in Sounds dock, where sounds play at once, over each other; No Dock: straight away, where nothing can stop it, e.g. for lots of short sounds), where it can be skipped or stopped; a dock with Wait Until Done plays it after the sounds before it.";
     [JsonIgnore] public override BlockGroup Group => BlockGroup.App;
 
 

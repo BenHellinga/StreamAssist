@@ -9,8 +9,11 @@ namespace StreamAssist.Components.Widgets.Background;
 // changes) and its balls, sent 50 times a second while there are any, drawn a little behind so each ball glides between
 // two of them, then a finished drop's result in front, fading in and out. Clip: Twitch's own clip player filling the
 // page (autoplaying, with sound), made when a clip starts and removed when the app says it's over. Image Party: each item
-// an image or video in a canvas-sized area fitted to the page, gliding between the app's updates like plinko's balls;
-// each tells the app its shape once it has loaded (the app can't read a video's). It only draws while something moves (a level changing, a spin, the winner fading, balls on the board) and
+// an image in a canvas-sized area fitted to the page, gliding between the app's updates like plinko's balls; each tells
+// the app its shape once it has loaded. Alert: its image or video as wide as the page (or the share it's set to), its
+// text under it, centred and wrapping (the picture shrinks, keeping its shape, so the text always fits on the page), faded in and out by the clock from the moment the app said it starts (the app
+// starts its sound then too); a video plays muted (the app plays its sound) from then, put back in step if it drifts.
+// It only draws while something moves (a level changing, a spin, the winner fading, balls on the board, an alert) and
 // sits idle otherwise, also while its widget is off or hidden (it shows nothing).
 // If the app goes away it shows nothing and keeps trying to reconnect, so a restart needs nothing done in OBS
 public static class WidgetPage
@@ -28,6 +31,12 @@ public static class WidgetPage
   #clip { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: none; }
   #party { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: none; }
   #party > * { position: absolute; left: 0; top: 0; object-fit: contain; will-change: transform; }
+  #alert { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; text-align: center; opacity: 0; }
+  #alertMedia { flex: 0 1 auto; min-height: 0; width: 100%; display: flex; justify-content: center; }
+  #alertMedia > * { display: block; max-height: 100%; object-fit: contain; }
+  #alertText { flex: none; width: 100%; }
+  #alertText { white-space: pre-wrap; overflow-wrap: anywhere; font-family: "Segoe UI", system-ui, sans-serif; font-weight: bold;
+               text-shadow: 0 0 4px rgba(0,0,0,0.9), 0 0 2px rgba(0,0,0,0.9); }
 </style>
 </head>
 <body>
@@ -35,6 +44,7 @@ public static class WidgetPage
 <canvas id="wheel"></canvas>
 <iframe id="clip" allow="autoplay; fullscreen"></iframe>
 <div id="party"></div>
+<div id="alert"><div id="alertMedia"></div><div id="alertText"></div></div>
 <script>
 "use strict";
 const name = decodeURIComponent(location.pathname.split("/widget/")[1] || "");
@@ -42,17 +52,21 @@ const img = document.getElementById("bounce");
 const canvas = document.getElementById("wheel");
 const clipFrame = document.getElementById("clip");
 const party = document.getElementById("party");
+const alertBox = document.getElementById("alert");
+const alertMedia = document.getElementById("alertMedia");
+const alertText = document.getElementById("alertText");
 const ctx = canvas.getContext("2d");
 
 let state = null;          // the widget's settings, as the app last sent them
 let level = 0, shown = 0;  // mic bounce: the app's level (0..1), and where the image is now
 let talking = false;
 let rotation = 0;          // wheel: where it rests (degrees)
-let spin = null;           // the spin running: { from, to, lengthMs, slices, winnerIndex, started }
-let winner = null;         // the winner showing: { slices, index, rotation, started, showMs }
+let spin = null;           // the spin running: { from, to, lengthMs, slices, winnerIndex, started, frozen (ms in, while paused) }
+let winner = null;         // the winner showing: { slices, index, rotation, started, showMs, frozen }
 let frames = [];           // plinko: the last few ball updates { t, balls: Map(id -> [x, y, colour]), alpha, counts }
 let partyFrames = [];      // image party: the last few updates { t, items: Map(id -> [x, y]) }
 const partyItems = new Map(); // image party: id -> { el, key } (the element showing it, and what it was made for)
+let alertShown = null;     // alert: the one showing { run, media, a (as the app last sent it), started }
 let socket = null;
 let last = performance.now();
 let looping = false;       // a frame is coming
@@ -71,9 +85,10 @@ function receive(m) {
     state = m;
     if (m.kind === "Wheel") {
       rotation = m.rotation;
-      spin = m.spin ? startSpin(m.spin) : null; // a winner showing keeps showing
-      if (m.showing && !winner) winner = { slices: m.showing.slices, index: m.showing.winnerIndex, rotation: m.rotation,
-                                           started: performance.now() - m.showing.elapsedMs, showMs: m.showing.showMs };
+      spin = m.spin ? startSpin(m.spin) : null; // a winner showing keeps showing (fading out once the app's done with it)
+      if (m.showing) winner = { slices: m.showing.slices, index: m.showing.winnerIndex, rotation: m.rotation,
+                                started: performance.now() - m.showing.elapsedMs, showMs: m.showing.showMs,
+                                frozen: m.showing.paused ? m.showing.elapsedMs : null };
     } else if (m.kind === "Plinko") {
       frames = [];
       addFrame(m.frame);
@@ -104,7 +119,7 @@ function receive(m) {
 
 function startSpin(s) {
   return { from: s.from, to: s.to, lengthMs: s.lengthMs, slices: s.slices, winnerIndex: s.winnerIndex,
-           showMs: s.showMs, started: performance.now() - (s.elapsedMs || 0) };
+           showMs: s.showMs, started: performance.now() - (s.elapsedMs || 0), frozen: s.paused ? (s.elapsedMs || 0) : null };
 }
 
 function show() {
@@ -112,16 +127,19 @@ function show() {
   const bounce = on && state.kind === "MicBounce" && state.idleUrl;
   img.style.display = bounce ? "block" : "none";
 
-  // a clip: the player is only made for a new clip (states come again for other reasons, which mustn't restart it)
+  // a clip: the player is only made for a new queued clip (states come again for other reasons, which mustn't restart
+  // it; the same clip queued twice is two)
   const clip = on && state.kind === "Clip" && state.clip ? state.clip : null;
   const src = clip ? `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clip.id)}&parent=${location.hostname}&autoplay=true&muted=false` : "";
-  if (clipFrame.dataset.src !== src) {
-    clipFrame.dataset.src = src;
+  const clipKey = clip ? `${clip.run}|${src}` : "";
+  if (clipFrame.dataset.key !== clipKey) {
+    clipFrame.dataset.key = clipKey;
     if (src) clipFrame.src = src; else clipFrame.removeAttribute("src");
   }
   clipFrame.style.display = clip ? "block" : "none";
   canvas.style.display = on && (state.kind === "Wheel" || state.kind === "Plinko") ? "block" : "none";
   showParty(on && state.kind === "ImageParty" ? state : null);
+  showAlert(on && state.kind === "Alert" ? state.alert : null);
   if (bounce) {
     const src = talking && state.talkingUrl ? state.talkingUrl : state.idleUrl;
     if (img.getAttribute("src") !== src) img.setAttribute("src", src);
@@ -152,22 +170,82 @@ function frame(now) {
     moving = shown !== level;
   } else if (on && state.kind === "Wheel") {
     drawWheel(now);
-    moving = spin !== null || winner !== null;
+    moving = (spin !== null && spin.frozen == null) || (winner !== null && winner.frozen == null); // paused: drawn once
   } else if (on && state.kind === "Plinko") {
     drawPlinko(now);
     moving = frames.some(f => f.balls.size > 0 || f.result);
   } else if (on && state.kind === "ImageParty") {
     drawParty(now);
     moving = partyItems.size > 0;
+  } else if (on && state.kind === "Alert" && alertShown) {
+    moving = drawAlert();
   }
   if (moving) requestAnimationFrame(frame);
   else looping = false;
 }
 
+// ---- alert ----
+
+// the alert the app says is showing (null: none, or off / hidden): its elements are made once per alert, so a state
+// sent again for another reason doesn't restart its video
+function showAlert(a) {
+  if (!a) {
+    if (alertShown) { alertMedia.replaceChildren(); alertShown = null; }
+    alertBox.style.display = "none";
+    return;
+  }
+
+  if (!alertShown || alertShown.run !== a.run) {
+    alertMedia.replaceChildren();
+    let media = null;
+    if (a.url) {
+      media = document.createElement(a.video ? "video" : "img");
+      if (a.video) { media.muted = true; media.playsInline = true; media.preload = "auto"; }
+      media.src = a.url;
+      alertMedia.appendChild(media);
+    }
+    alertShown = { run: a.run, media, a, started: false };
+  }
+  alertShown.a = a; // its length can come later (a video's, read by the app)
+  alertText.textContent = a.text;
+  alertText.style.display = a.text ? "block" : "none";
+  alertText.style.fontSize = `${a.fontSize}px`;
+  alertText.style.color = a.color;
+  if (alertShown.media) alertShown.media.style.width = `${a.mediaWidth}%`;
+  alertBox.style.display = "flex"; // the text keeps its room under the picture, which shrinks to fit the page if it must
+}
+
+// faded by the clock since it started; a video starts then (later: from where it should be), and is put back in step
+// if it drifts. Paused, it's held where the app says (its video too) until a state comes with a new start. Gives
+// whether it's still to come or showing (paused: drawn once)
+function drawAlert() {
+  const a = alertShown.a, paused = a.pausedMs != null;
+  const t = paused ? a.pausedMs : Date.now() - a.startAt;
+  let alpha = 0;
+  if (t >= 0 && t < a.lengthMs)
+    alpha = Math.min(a.fadeInMs > 0 ? t / a.fadeInMs : 1, a.fadeOutMs > 0 ? (a.lengthMs - t) / a.fadeOutMs : 1);
+  alertBox.style.opacity = Math.max(0, Math.min(1, alpha));
+
+  const video = alertShown.a.video ? alertShown.media : null;
+  if (video && t >= 0) {
+    const at = t / 1000, before = !(at >= video.duration); // an unknown length (not loaded yet) counts as before its end
+    if (paused) {
+      if (!video.paused) video.pause();
+      if (before && Math.abs(video.currentTime - at) > 0.05) video.currentTime = at;
+    } else if (!alertShown.started || (video.paused && before)) {
+      alertShown.started = true; // started, or resumed
+      if (Math.abs(video.currentTime - at) > 0.1) video.currentTime = at;
+      video.play().catch(() => {});
+    } else if (!video.paused && Math.abs(video.currentTime - at) > 0.25 && before) {
+      video.currentTime = at;
+    }
+  }
+  return !paused && t < a.lengthMs + 100;
+}
+
 // ---- image party ----
 
-// its items' elements, made, changed or removed to match the app's list (none while off, hidden or another kind, so a
-// video's sound stops too)
+// its items' elements, made, changed or removed to match the app's list (none while off, hidden or another kind)
 function showParty(s) {
   const wanted = new Map((s ? s.items : []).map(i => [i.id, i]));
   for (const [id, shown] of partyItems)
@@ -175,13 +253,8 @@ function showParty(s) {
 
   for (const [id, item] of wanted) {
     if (!partyItems.has(id)) {
-      const el = document.createElement(item.video ? "video" : "img");
-      if (item.video) {
-        el.autoplay = true; el.loop = true; el.playsInline = true; el.muted = item.muted;
-        el.onloadedmetadata = () => tellShape(id, el.videoHeight / el.videoWidth);
-      } else {
-        el.onload = () => tellShape(id, el.naturalHeight / el.naturalWidth);
-      }
+      const el = document.createElement("img");
+      el.onload = () => tellShape(id, el.naturalHeight / el.naturalWidth);
       el.src = item.url;
       party.appendChild(el);
       partyItems.set(id, { el, key: key(item) });
@@ -197,7 +270,7 @@ function showParty(s) {
   }
 }
 
-const key = item => `${item.url}|${item.video}|${item.muted}`;
+const key = item => item.url;
 
 function tellShape(id, aspect) {
   if (socket && socket.readyState === 1 && aspect > 0) socket.send(JSON.stringify({ type: "aspect", id, aspect }));
@@ -348,7 +421,7 @@ function drawWheel(now) {
 
   let slices = state.slices, angle = rotation, highlight = -1, fade = 0;
   if (spin) {
-    const x = (now - spin.started) / spin.lengthMs;
+    const x = (spin.frozen ?? now - spin.started) / spin.lengthMs;
     slices = spin.slices;
     angle = spin.from + (spin.to - spin.from) * ease(x);
     if (x >= 1) {
@@ -358,7 +431,7 @@ function drawWheel(now) {
     }
   }
   if (winner) {
-    const t = now - winner.started;
+    const t = winner.frozen ?? now - winner.started;
     if (t > winner.showMs + 400) winner = null;
     else {
       slices = winner.slices; angle = winner.rotation; highlight = winner.index;

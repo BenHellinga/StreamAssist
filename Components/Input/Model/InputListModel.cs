@@ -10,9 +10,9 @@ namespace StreamAssist.Components.Input.Model;
 
 
 
-// contains the keyboard slots and the tab's configs: one config is in use for the whole tab, and holds every slot's keys
-// (with no config, a slot has no keys: nothing runs and keys can't be bound)
-public class InputListModel : ModelBase, IJsonOnDeserialized
+// the tab's configs, one in use: each has its own input device boxes (device, layout, on / off, collapsed, keys), and
+// the boxes shown and listened to are the config in use's (with no config there are none: nothing runs)
+public class InputListModel : ModelBase
 {
     // constants
 
@@ -28,7 +28,6 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
 
     private IReadOnlyList<InputDeviceModel>? _devices;
     private readonly ConfigSet<InputConfigModel> _configs;
-    private List<InputSlotModel> _slots;
 
 
 
@@ -37,7 +36,7 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
 
 
     [JsonIgnore] public ConfigSet<InputConfigModel> Configs => _configs;
-    [JsonIgnore] public IReadOnlyList<InputSlotModel> Slots => _slots;
+    [JsonIgnore] public IReadOnlyList<InputSlotModel> Slots => _configs.Selected?.Slots ?? []; // the config in use's
     [JsonIgnore] public IReadOnlyList<InputDeviceModel>? Devices => _devices;
 
 
@@ -60,13 +59,6 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
         set => _configs.LoadSelected(value);
     }
 
-    [JsonInclude] [JsonPropertyName("slots")]
-    private List<InputSlotModel> JsonSlots
-    {
-        get => _slots;
-        set => _slots = value;
-    }
-
 
 
     // events
@@ -75,7 +67,8 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
 
     public event Action<InputSlotModel, int>? SlotCreated; // the slot, where it went
     public event Action<InputSlotModel, int, int>? SlotMoved; // the slot, where it was, where it is now
-    public event Action<InputSlotModel>? SlotDeleted;
+    public event Action<InputSlotModel>? SlotDeleted; // before it's disposed
+    public event Action? SlotsReplaced; // another config is in use (or none): a whole other list of boxes
     public event Action? DevicesChanged; // the keyboards plugged in changed (each slot has looked for its own again)
     public event Action? Changed; // the configs' contents, the config in use, or which configs there are changed (saved)
 
@@ -88,7 +81,6 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
     public InputListModel()
     {
         _configs = new("input config", () => new InputConfigModel());
-        _slots = [];
         _devices = null; // set later through AttachDevices
 
         _configs.SelectedChanged += OnSelectedConfigChanged;
@@ -97,39 +89,19 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
 
 
 
-    // deserialized
-
-
-
-    // json deserialization is done in reverse, so this has to be done after all slots are already made: slots without an
-    // id (or sharing one) get a new one, then each slot shows its keys in the config in use
-    void IJsonOnDeserialized.OnDeserialized()
-    {
-        var used = new HashSet<int>();
-        foreach (var slot in _slots)
-            if (slot.Id <= 0 || !used.Add(slot.Id))
-            {
-                slot.SetId(NextSlotId());
-                used.Add(slot.Id);
-            }
-
-        ShowSelectedConfig();
-    }
-
-
-
     // attach devices
 
 
 
-    // the keyboards plugged in: at startup (after the list and slots are loaded), and again whenever one is plugged in
-    // or removed (InputComponentManager passes DeviceInputManager's list)
+    // the devices plugged in: at startup (after the configs are loaded), and again whenever one is plugged in or removed
+    // (InputComponentManager passes DeviceInputManager's list). Only the config in use's boxes look for theirs (another
+    // config's do when it's switched to), so a config not in use says nothing about its devices
     public void AttachDevices(IReadOnlyList<InputDeviceModel> devices)
     {
         var changed = _devices != null;
         _devices = devices;
 
-        foreach (var slot in _slots)
+        foreach (var slot in Slots)
             slot.AttachDevices(_devices);
 
         if (changed) DevicesChanged?.Invoke();
@@ -137,39 +109,48 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
 
 
 
+    // every binding the boxes show (their keys in the config in use), e.g. for a script finding one by label
+    public IEnumerable<BindableModel> BindablesInUse() => Slots.SelectMany(slot => slot.Keys.Keybinds.Values);
+
+
+
     // slot management
 
 
 
-    // a keyboard slot at the end
-    public void CreateSlot(out InputSlotModel slot) => TryCreateSlot(InputSlotModel.KeyboardLayout, _slots.Count, out slot);
+    // a keyboard box at the end of the config in use
+    public bool TryCreateSlot(out InputSlotModel slot) => TryCreateSlot(InputSlotModel.KeyboardLayout, Slots.Count, out slot);
 
 
 
-    // a slot of this layout (the Input tab's device cards) before the one now at index
-    // (the list's length = at the end)
+    // a box of this layout (the Input tab's device cards) in the config in use, before the one now at index (the
+    // list's length = at the end)
     public bool TryCreateSlot(string layout, int index, out InputSlotModel slot)
     {
         slot = null!;
+        if (_configs.Selected is not { } config)
+        {
+            AppLog.WriteError("can't add input device, no input config");
+            return false;
+        }
+
         if (!InputSlotModel.Layouts.Contains(layout))
         {
             AppLog.WriteError($"no input device layout '{layout}'");
             return false;
         }
 
-        slot = new InputSlotModel(_devices, NextSlotId(), layout);
-        slot.ShowConfig(_configs.Selected?.ForSlot(slot.Id));
-
-        index = Math.Clamp(index, 0, _slots.Count);
-        _slots.Insert(index, slot);
+        slot = new InputSlotModel(_devices, layout);
+        index = Math.Clamp(index, 0, config.Slots.Count);
+        config.Insert(slot, index);
         SlotCreated?.Invoke(slot, index);
         return true;
     }
 
 
 
-    // a new box like a copied one (pasted): its layout, on / off, and copies of its keys' bindings in the config in use
-    // (the device is left for the user to pick)
+    // a new box like a copied one (pasted): its layout, on / off, and copies of its keys' bindings (the device is left
+    // for the user to pick)
     public bool TryCreateSlotCopy(string layout, bool isDisabled, IReadOnlyDictionary<ushort, BindableModel> keybinds, int index)
     {
         if (_configs.Selected == null)
@@ -181,7 +162,7 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
         if (!TryCreateSlot(layout, index, out var slot)) return false;
 
         slot.SetIsDisabled(isDisabled);
-        var keys = _configs.Selected.ForSlot(slot.Id);
+        var keys = slot.Keys;
         foreach (var (vk, bindable) in keybinds)
         {
             var copy = BindableModel.DeepCopy(bindable);
@@ -196,28 +177,27 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
     // a slot to just before the one now at index (the list's length = last), e.g. dragged there to reorder
     public bool TryMoveSlot(InputSlotModel slot, int index)
     {
-        var from = _slots.IndexOf(slot);
+        var from = _configs.Selected?.IndexOf(slot) ?? -1;
         if (from < 0)
         {
-            AppLog.WriteError("can't move keyboard, not in the list");
+            AppLog.WriteError("can't move input device, not in the config in use");
             return false;
         }
 
-        var to = Math.Clamp(index > from ? index - 1 : index, 0, _slots.Count - 1);
+        var to = Math.Clamp(index > from ? index - 1 : index, 0, Slots.Count - 1);
         if (to == from) return true;
 
-        _slots.RemoveAt(from);
-        _slots.Insert(to, slot);
+        _configs.Selected!.Move(from, to);
         SlotMoved?.Invoke(slot, from, to);
         return true;
     }
 
 
 
-    // its keys go with it, in every config
+    // its keys go with it
     public bool TryDeleteSlot(InputSlotModel slot)
     {
-        if (!_slots.Contains(slot)) return true; // already gone, nothing to say
+        if (!Slots.Contains(slot)) return true; // already gone, nothing to say
 
         DeleteSlot(slot);
         return true;
@@ -227,13 +207,8 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
 
     private void DeleteSlot(InputSlotModel slot)
     {
-        _slots.Remove(slot);
         SlotDeleted?.Invoke(slot);
-        slot.ShowConfig(null);
-        slot.Dispose();
-
-        foreach (var config in _configs.Items)
-            config.RemoveSlot(slot.Id);
+        _configs.Selected!.Remove(slot);
     }
 
 
@@ -242,27 +217,19 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
 
 
 
-    private void OnSelectedConfigChanged(InputConfigModel? _, InputConfigModel? __) => ShowSelectedConfig();
-
-
-
-    private void OnConfigsChanged() => Changed?.Invoke();
-
-
-
-    // helpers
-
-
-
-    private void ShowSelectedConfig()
+    // the boxes now in use look for their devices (the ones plugged in may have changed since they last did)
+    private void OnSelectedConfigChanged(InputConfigModel? _, InputConfigModel? __)
     {
-        foreach (var slot in _slots)
-            slot.ShowConfig(_configs.Selected?.ForSlot(slot.Id));
+        if (_devices != null)
+            foreach (var slot in Slots)
+                slot.AttachDevices(_devices);
+
+        SlotsReplaced?.Invoke();
     }
 
 
 
-    private int NextSlotId() => _slots.Count == 0 ? 1 : _slots.Max(s => s.Id) + 1;
+    private void OnConfigsChanged() => Changed?.Invoke();
 
 
 
@@ -275,9 +242,6 @@ public class InputListModel : ModelBase, IJsonOnDeserialized
         _configs.SelectedChanged -= OnSelectedConfigChanged;
         _configs.Changed -= OnConfigsChanged;
 
-        foreach (var slot in _slots)
-            slot.Dispose();
-
-        _configs.Dispose();
+        _configs.Dispose(); // each config disposes its boxes
     }
 }

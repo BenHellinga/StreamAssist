@@ -170,15 +170,14 @@ public class ObsManager : IDisposable
     public Task<(bool Ok, bool Value)> TryResizeAsync(string scene, string source, Func<double, double, (double Width, double Height)> newSize, string anchor) =>
         TryRequestAsync($"resize '{source}'", async client =>
         {
-            var (_, fx, fy) = Anchors.FirstOrDefault(a => a.Name == anchor);
-            if (Anchors.All(a => a.Name != anchor)) throw new ObsRequestException($"no anchor '{anchor}'");
+            var (fx, fy) = AnchorPoint(anchor);
 
             var current = await TransformAsync(client, scene, source);
             var t = current.Transform;
             double width = t.GetProperty("width").GetDouble(), height = t.GetProperty("height").GetDouble();
             if (width == 0 || height == 0) throw new ObsRequestException("it has no size to scale");
             var alignment = t.GetProperty("alignment").GetInt32();
-            double Offset(double size, int start, int end) => (alignment & start) != 0 ? 0 : (alignment & end) != 0 ? size : size / 2;
+            double Offset(double size, int start, int end) => AlignmentOffset(alignment, size, start, end);
 
             var left = t.GetProperty("positionX").GetDouble() - Offset(width, 1, 2);
             var top = t.GetProperty("positionY").GetDouble() - Offset(height, 4, 8);
@@ -202,6 +201,51 @@ public class ObsManager : IDisposable
             });
             return true;
         });
+
+
+
+    // moves a source so one of its points (e.g. its bottom-right corner) lands on x, y (canvas pixels), keeping its
+    // size. OBS's Position is whatever point its alignment says, so that's worked out the same way as in a resize.
+    // Rotation isn't taken into account
+    public Task<(bool Ok, bool Value)> TryMoveAsync(string scene, string source, double x, double y, string anchor) =>
+        TryRequestAsync($"move '{source}'", async client =>
+        {
+            var (fx, fy) = AnchorPoint(anchor);
+
+            var current = await TransformAsync(client, scene, source);
+            var t = current.Transform;
+            double width = t.GetProperty("width").GetDouble(), height = t.GetProperty("height").GetDouble();
+            var alignment = t.GetProperty("alignment").GetInt32();
+            var (left, top) = (x - fx * width, y - fy * height);
+
+            await client.RequestAsync("SetSceneItemTransform", new JsonObject
+            {
+                ["sceneName"] = current.Scene,
+                ["sceneItemId"] = current.Id,
+                ["sceneItemTransform"] = new JsonObject
+                {
+                    ["positionX"] = left + AlignmentOffset(alignment, width, 1, 2),
+                    ["positionY"] = top + AlignmentOffset(alignment, height, 4, 8),
+                },
+            });
+            return true;
+        });
+
+
+
+    private static (double X, double Y) AnchorPoint(string anchor)
+    {
+        foreach (var (name, x, y) in Anchors)
+            if (name == anchor) return (x, y);
+        throw new ObsRequestException($"no anchor '{anchor}'");
+    }
+
+
+
+    // how far a source's Position is from its left (start 1, end 2) or top (start 4, end 8) edge, by its alignment
+    // (OBS: 1 left, 2 right, 4 top, 8 bottom, else centre)
+    private static double AlignmentOffset(int alignment, double size, int start, int end) =>
+        (alignment & start) != 0 ? 0 : (alignment & end) != 0 ? size : size / 2;
 
 
 
@@ -327,6 +371,27 @@ public class ObsManager : IDisposable
 
 
 
+    // reloads every browser source whose address matches (OBS's "Refresh cache of current page" button), e.g. widget
+    // pages OBS tried to load before the app was serving them: OBS never retries a page that failed. Gives how many
+    public Task<(bool Ok, int Value)> TryRefreshBrowserSourcesAsync(string what, Func<string, bool> urlMatches) =>
+        TryRequestAsync(what, async client =>
+        {
+            var list = await client.RequestAsync("GetInputList", new JsonObject { ["inputKind"] = "browser_source" });
+            var refreshed = 0;
+            foreach (var input in list.GetProperty("inputs").EnumerateArray())
+            {
+                var name = input.GetProperty("inputName").GetString()!;
+                var settings = (await client.RequestAsync("GetInputSettings", new JsonObject { ["inputName"] = name })).GetProperty("inputSettings");
+                if (!settings.TryGetProperty("url", out var url) || url.ValueKind != JsonValueKind.String || !urlMatches(url.GetString()!)) continue;
+
+                await client.RequestAsync("PressInputPropertiesButton", new JsonObject { ["inputName"] = name, ["propertyName"] = "refreshnocache" });
+                refreshed++;
+            }
+            return refreshed;
+        });
+
+
+
     private static string OutputRequestName(string output) => output switch
     {
         "Recording" => "Record",
@@ -335,6 +400,42 @@ public class ObsManager : IDisposable
         "Virtual Camera" => "VirtualCam",
         _ => throw new Exception($"no output '{output}'"),
     };
+
+
+
+    // profiles (OBS's Profile menu: each keeps its own stream key, so one per account)
+
+
+
+    public Task<(bool Ok, string? Value)> TryGetProfileAsync() =>
+        TryRequestAsync("read obs profile", async client =>
+            (await client.RequestAsync("GetProfileList", null)).GetProperty("currentProfileName").GetString()!);
+
+
+
+    // as OBS's Profile menu lists them
+    public Task<(bool Ok, List<string>? Value)> TryGetProfilesAsync() =>
+        TryRequestAsync("read obs profiles", async client =>
+            (await client.RequestAsync("GetProfileList", null)).GetProperty("profiles").EnumerateArray().Select(p => p.GetString()!).ToList());
+
+
+
+    // not while streaming or recording (OBS's own menu doesn't allow it either: the stream key would change under a
+    // running stream); already on it does nothing
+    public Task<(bool Ok, bool Value)> TrySetProfileAsync(string profile) =>
+        TryRequestAsync($"switch to obs profile '{profile}'", async client =>
+        {
+            var list = await client.RequestAsync("GetProfileList", null);
+            var name = list.GetProperty("profiles").EnumerateArray().Select(p => p.GetString()!)
+                .FirstOrDefault(p => string.Equals(p, profile.Trim(), StringComparison.OrdinalIgnoreCase)) ?? throw new Exception("no such profile");
+            if (name == list.GetProperty("currentProfileName").GetString()) return true;
+
+            if ((await client.RequestAsync("GetStreamStatus", null)).GetProperty("outputActive").GetBoolean()) throw new Exception("streaming");
+            if ((await client.RequestAsync("GetRecordStatus", null)).GetProperty("outputActive").GetBoolean()) throw new Exception("recording");
+
+            await client.RequestAsync("SetCurrentProfile", new JsonObject { ["profileName"] = name });
+            return true;
+        });
 
 
 

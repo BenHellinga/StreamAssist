@@ -3,10 +3,25 @@
              x:Class="StreamAssist.Shell.PanelView"
              x:DataType="shell:PanelViewModel"
 
-             xmlns:shell="using:StreamAssist.Shell">
+             xmlns:shell="using:StreamAssist.Shell"
+             xmlns:mvvm="using:StreamAssist.Core.Mvvm">
 
-    <ContentControl Content="{Binding Content}"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"/>
+    <!-- every page it has shown, on top of each other, only the one shown visible (kept so showing it again is instant) -->
+    <ItemsControl ItemsSource="{Binding Pages.Pages}"
+                  HorizontalAlignment="Stretch"
+                  VerticalAlignment="Stretch">
+        <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+                <Panel/>
+            </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="mvvm:KeptPage">
+                <ContentControl Content="{Binding Content}" IsVisible="{Binding IsShown}"
+                                HorizontalAlignment="Stretch"
+                                VerticalAlignment="Stretch"/>
+            </DataTemplate>
+        </ItemsControl.ItemTemplate>
+    </ItemsControl>
 
 </UserControl>

@@ -30,7 +30,7 @@ public class SpeakTextAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Speak Text";
-    [JsonIgnore] public override string Description => "Reads text out loud with a Windows voice or a Kokoro voice (natural sounding, free, works offline). Speed is -10 (slowest) to 10, Volume 0 to 1. With no Dock it speaks straight away, over anything else playing; naming a sound dock queues it there, so speech plays one at a time in order and can be skipped or stopped. Wait Until Done holds the run until it has finished speaking (or was stopped).";
+    [JsonIgnore] public override string Description => "Reads text out loud with a Windows voice or a Kokoro voice (natural sounding, free, works offline). Speed is -10 (slowest) to 10, Volume 0 to 1. It goes to the sound dock named in Dock (empty: the built-in TTS dock, where speech plays one at a time in order; No Dock: straight away, over anything else, where nothing can stop it), where it can be skipped or stopped. Wait Until Done holds the run until it has finished speaking (or was stopped).";
     [JsonIgnore] public override BlockGroup Group => BlockGroup.App;
 
 

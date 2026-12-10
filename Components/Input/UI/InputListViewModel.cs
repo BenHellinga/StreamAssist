@@ -13,8 +13,8 @@ namespace StreamAssist.Components.Input.UI;
 
 
 
-// the Input tab's input device boxes, top to bottom. An input device card dropped on a box adds one before it (on
-// the drop zone at the end, last); a box dragged by its grip moves the same way
+// the Input tab's input device boxes (the config in use's), top to bottom. An input device card dropped on a box adds
+// one before it (on the drop zone at the end, last); a box dragged by its grip moves the same way
 public partial class InputListViewModel : ViewModelBase, IDisposable, IDroppable
 {
     // private
@@ -65,8 +65,7 @@ public partial class InputListViewModel : ViewModelBase, IDisposable, IDroppable
         _configBar = new(_list.Configs);
         _slots = [];
 
-        foreach (var slot in _list.Slots)
-            CreateSlot(slot, _slots.Count);
+        ShowSlots();
 
         SubscribeToListModel(_list);
         _list.Configs.ListChanged += OnConfigsChanged;
@@ -130,6 +129,15 @@ public partial class InputListViewModel : ViewModelBase, IDisposable, IDroppable
 
 
 
+    // another config is in use: its boxes replace the ones shown
+    private void OnSlotsReplaced()
+    {
+        ClearSlots();
+        ShowSlots();
+    }
+
+
+
     private void OnSlotsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => OnPropertyChanged(nameof(HasSlots));
 
 
@@ -155,6 +163,7 @@ public partial class InputListViewModel : ViewModelBase, IDisposable, IDroppable
         list.SlotDeleted += OnSlotDeleted;
         list.SlotMoved += OnSlotMoved;
         list.DevicesChanged += OnDevicesChanged;
+        list.SlotsReplaced += OnSlotsReplaced;
     }
 
 
@@ -165,6 +174,27 @@ public partial class InputListViewModel : ViewModelBase, IDisposable, IDroppable
         list.SlotDeleted -= OnSlotDeleted;
         list.SlotMoved -= OnSlotMoved;
         list.DevicesChanged -= OnDevicesChanged;
+        list.SlotsReplaced -= OnSlotsReplaced;
+    }
+
+
+
+    private void ShowSlots()
+    {
+        foreach (var slot in _list.Slots)
+            CreateSlot(slot, _slots.Count);
+    }
+
+
+
+    private void ClearSlots()
+    {
+        foreach (var slot in _slots.ToList())
+        {
+            _slots.Remove(slot);
+            _keyConfigurator?.DeselectKeys(slot.Keys);
+            slot.Dispose();
+        }
     }
 
 

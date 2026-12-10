@@ -43,6 +43,8 @@ public sealed class FakeObsServer : IDisposable
     private WebSocket? _socket;
 
     public string CurrentScene = "Gaming";
+    public string CurrentProfile = "Main";
+    public readonly List<string> Profiles = ["Main", "Alt"];
     public readonly Dictionary<string, bool> Filters = []; // "source/filter" -> on
     public bool Recording;
     public bool Streaming;
@@ -61,6 +63,7 @@ public sealed class FakeObsServer : IDisposable
         ["Title"] = new("text_gdiplus_v3") { Settings = new() { ["text"] = "hello" } },
         ["Cam"] = new("dshow_input"),
     };
+    public readonly List<string> Refreshed = []; // browser sources whose refresh button was pressed, in turn
 
     public string Address => $"127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
 
@@ -178,6 +181,8 @@ public sealed class FakeObsServer : IDisposable
                 return new();
             case "GetSourceFilter": return new() { ["filterEnabled"] = Filters.GetValueOrDefault(Str("sourceName") + "/" + Str("filterName"), true) };
             case "SetSourceFilterEnabled": Filters[Str("sourceName") + "/" + Str("filterName")] = data["filterEnabled"]!.GetValue<bool>(); return new();
+            case "GetProfileList": return new() { ["currentProfileName"] = CurrentProfile, ["profiles"] = new JsonArray(Profiles.Select(p => (JsonNode)p).ToArray()) };
+            case "SetCurrentProfile": CurrentProfile = Profiles.Contains(Str("profileName")) ? Str("profileName") : throw Missing(Str("profileName")); return new();
             case "GetRecordStatus": return new() { ["outputActive"] = Recording, ["outputDuration"] = Recording ? RecordMs : 0 };
             case "GetStreamStatus": return new() { ["outputActive"] = Streaming, ["outputDuration"] = Streaming ? StreamMs : 0 };
             case "StartRecord": if (Recording) throw new InvalidOperationException("output already active"); Recording = true; return new();
@@ -189,6 +194,10 @@ public sealed class FakeObsServer : IDisposable
             case "GetInputMute": return new() { ["inputMuted"] = InputFor().Muted };
             case "SetInputMute": InputFor().Muted = data["inputMuted"]!.GetValue<bool>(); return new();
             case "ToggleInputMute": var toggled = InputFor(); toggled.Muted = !toggled.Muted; return new() { ["inputMuted"] = toggled.Muted };
+            case "GetInputList":
+                return new() { ["inputs"] = new JsonArray(Inputs.Where(i => !data.ContainsKey("inputKind") || i.Value.Kind == Str("inputKind"))
+                    .Select(i => (JsonNode)new JsonObject { ["inputName"] = i.Key, ["inputKind"] = i.Value.Kind }).ToArray()) };
+            case "PressInputPropertiesButton": InputFor(); Refreshed.Add(Str("inputName") + "/" + Str("propertyName")); return new();
             case "GetInputSettings": var input = InputFor(); return new() { ["inputSettings"] = input.Settings.DeepClone(), ["inputKind"] = input.Kind };
             case "GetInputDefaultSettings":
                 return new() { ["defaultInputSettings"] = Str("inputKind") == "text_gdiplus_v3" ? new JsonObject { ["text"] = "", ["opacity"] = 100, ["vertical"] = false } : new JsonObject() };

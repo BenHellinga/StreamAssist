@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
 using StreamAssist.Components.OutputConsole.Model;
+using RunOutcome = StreamAssist.Scripting.RunOutcome;
 
 namespace StreamAssist.Components.Widgets.Model;
 
@@ -122,14 +123,44 @@ public sealed record PlinkoFrame(PlinkoBoard Board, IReadOnlyList<PlinkoBallStat
 
 
 
-// a plinko board: a triangle of pins balls are dropped into (its header's Drop, or the Drop Plinko block), falling with
-// gravity, bouncing off the pins, the walls and (if they collide) each other, into the buckets at the bottom, each as
-// wide as its weight, so the board's shape decides the odds. Balls drop in one at a time, at most one every Drop Tempo,
+// how a drop is played: the board's settings as they were when it was queued (its own, so the box can change while
+// it waits or falls)
+public sealed record PlinkoSetup(
+    int Rows, IReadOnlyList<WidgetOption> Buckets, double Gravity, double Bounciness, bool BallsCollide, double DropTempo,
+    double ResultsSeconds, PlinkoMode Mode, (string Path, double Volume) Pin, (string Path, double Volume) Win, string OutputDevice);
+
+
+
+// what a drop changes on its board before it's queued (null: as it is): these become the box's settings
+public sealed record PlinkoChanges(
+    IReadOnlyList<WidgetOptionData>? Buckets = null, int? Rows = null, double? Gravity = null, double? Bounciness = null,
+    bool? BallsCollide = null, double? DropTempo = null, double? ResultsSeconds = null, PlinkoMode? Mode = null,
+    string? PinSound = null, string? WinSound = null, double? PinVolume = null, double? WinVolume = null, string? OutputDevice = null);
+
+
+
+// one queued drop: how many balls, on the board as it was set when it was queued. Its buckets fill in (landing order)
+// as its balls land; WhenEachLands gets each one
+public sealed class PlinkoRun(string label, int balls, PlinkoSetup setup) : WidgetRun(label)
+{
+    public int Balls { get; } = balls;
+    public PlinkoSetup Setup { get; } = setup;
+    public List<string> Buckets { get; } = [];
+    public string Result { get; internal set; } = "";
+    public Action<string, int>? WhenEachLands { get; init; }
+}
+
+
+
+// a plinko board: a triangle of pins balls are dropped into, falling with gravity, bouncing off the pins, the walls and
+// (if they collide) each other, into the buckets at the bottom, each as wide as its weight, so the board's shape decides
+// the odds. Drops are queued (its box's Add to Queue, a script, the Drop Plinko block), each on the board as it was set when
+// it was queued (a script's changes become the board's own). Balls drop in one at a time, at most one every Drop Tempo,
 // each at a random spot in a small area above the pins (picked once, it waits there until no ball is in the way). Once a
 // drop's balls have all landed, its result (Most or Sum) shows in front with the win sound for the Results Time, then
-// fades, and then its When Done runs; the balls fade with it once nothing's falling. Its settings are saved; the balls
-// only live while the app runs. The WidgetManager steps it (50 times a second) and plays its sounds, its pages draw it
-public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
+// fades with the balls, and the drop is done (the next one starts). Its settings are saved; the balls and the queue only
+// live while the app runs. The WidgetManager steps it (50 times a second) and plays its sounds, its pages draw it
+public sealed class PlinkoWidget : QueueWidget, IJsonOnDeserialized
 {
     // constants
 
@@ -171,14 +202,6 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
 
 
-    private sealed class Drop(int count, Action<string, int>? onLand, Action<IReadOnlyList<string>, string>? onDone)
-    {
-        public int Count { get; } = count;
-        public List<string> Results { get; } = [];
-        public Action<string, int>? OnLand { get; } = onLand;
-        public Action<IReadOnlyList<string>, string>? OnDone { get; } = onDone;
-    }
-
     private sealed class Ball
     {
         public int Id;
@@ -186,15 +209,15 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         public string Color = "";
         public int Bucket = -1; // landed in, -1 while it falls
         public double Born;
-        public Drop Drop = null!;
         public int Number; // its place in its drop, from 1
     }
 
+    private PlinkoSetup _setup; // the running drop's, or the box's while none runs
     private PlinkoBoard _board;
     private readonly List<Ball> _balls;
-    private readonly Queue<(Drop Drop, int Number)> _queue; // waiting to drop in
+    private int _toDrop; // the running drop's balls not dropped in yet
     private (double X, double Y)? _spawnAt; // where the next ball drops in, picked once, waiting for it to be clear
-    private double _time; // simulated seconds (only moves while there's something on the board)
+    private double _time; // simulated seconds (only moves while a drop runs)
     private double _lastSpawn;
     private double _carry; // time not stepped yet
     private double? _settledAt; // when the last ball landed
@@ -202,8 +225,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
     private int[] _counts;
     private IReadOnlyList<string> _lastResults;
     private string _lastResult;
-    private (string Text, string Color, double At)? _result; // the last finished drop's result, and when it began showing
-    private readonly List<(double Due, Action Run)> _pendingDone; // When Dones waiting for their result to go
+    private (string Text, string Color, double At)? _result; // the running drop's result, and when it began showing
     private readonly Random _random;
     private int _nextId;
 
@@ -230,9 +252,9 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
     [JsonIgnore] public PlinkoMode Mode => _mode;
     [JsonIgnore] public string OutputDevice => _outputDevice;
     [JsonIgnore] public PlinkoBoard Board => _board;
-    [JsonIgnore] public bool IsDropping => _queue.Count > 0 || _balls.Any(b => b.Bucket < 0); // balls waiting or falling
-    [JsonIgnore] public bool HasBalls => _balls.Count > 0 || _queue.Count > 0;
-    [JsonIgnore] public bool IsBusy => HasBalls || _pendingDone.Count > 0 || _result != null; // something still to move, show or run
+    [JsonIgnore] public PlinkoRun? Dropping => Current as PlinkoRun;
+    [JsonIgnore] public bool IsDropping => _toDrop > 0 || _balls.Any(b => b.Bucket < 0); // balls waiting or falling
+    [JsonIgnore] public bool IsBusy => IsRunning; // a drop is running: its balls falling, its result showing
     [JsonIgnore] public IReadOnlyList<string> LastResults => _lastResults; // the last finished drop's buckets, in the order they landed
     [JsonIgnore] public string LastResult => _lastResult; // and its result (the most landed in, or the sum)
 
@@ -347,7 +369,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
 
     public event Action? BucketsChanged; // one was added, removed, moved or changed (saved)
-    public event Action? DropStarted; // balls were queued
+    public event Action? DropStarted; // a drop's turn came
     public event Action? LiveChanged; // the balls moved (this session, many times a second)
 
 
@@ -375,7 +397,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         _outputDevice = "Default";
 
         _balls = [];
-        _queue = new();
+        _toDrop = 0;
         _spawnAt = null;
         _time = 0;
         _lastSpawn = double.NegativeInfinity;
@@ -386,9 +408,9 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         _lastResults = [];
         _lastResult = "";
         _result = null;
-        _pendingDone = [];
         _random = new Random();
         _nextId = 0;
+        _setup = BoxSetup();
         _board = PlinkoBoard.Build(_rows, []);
     }
 
@@ -419,7 +441,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         if (rows != _rows)
         {
             _rows = rows;
-            RebuildBoard();
+            ShowBox();
             RaiseSettingsChanged();
         }
         return true;
@@ -440,6 +462,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
     {
         if (mode == _mode) return;
         _mode = mode;
+        ShowBox();
         RaiseSettingsChanged();
     }
 
@@ -449,6 +472,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
     {
         if (collide == _ballsCollide) return;
         _ballsCollide = collide;
+        ShowBox();
         RaiseSettingsChanged();
     }
 
@@ -483,38 +507,71 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
 
 
-    // queues count balls (they drop in one at a time). False with an error for a bad count, one over Max Balls, no
-    // buckets, or (adding up) a bucket that isn't a number; false and no error (quietly nothing) while it's off or the
-    // last drop hasn't finished (balls falling, its result showing, its When Done waiting). onLand
-    // gets each ball's bucket and its number in this drop as it lands; onDone every bucket (in the order they landed) and
-    // the result, once the result has shown and gone
-    public bool TryDrop(int count, Action<string, int>? onLand, Action<IReadOnlyList<string>, string>? onDone, out string error)
+    // queues a drop of count balls, its changes (checked first, all or nothing) made the board's own. Null with an error
+    // for a bad change, a bad count, one over Max Balls, no buckets, or (adding up) a bucket that isn't a number; null
+    // and no error (quietly nothing) while it's off. whenEachLands gets each ball's bucket and number as it lands
+    public PlinkoRun? TryQueueDrop(int count, PlinkoChanges? changes, string label, out string error, Action? whenStarts = null,
+        Action<RunOutcome>? whenEnds = null, Action<string, int>? whenEachLands = null)
     {
         error = "";
-        if (IsDisabled) return false;
+        if (IsDisabled) return null;
 
+        if (changes != null && Check(changes) is { Length: > 0 } bad)
+        {
+            error = bad;
+            return null;
+        }
+
+        var buckets = changes?.Buckets?.Select(b => b.Text.Trim()).ToList() ?? Buckets.Select(b => b.Text).ToList();
+        var mode = changes?.Mode ?? _mode;
         if (count < 1) error = $"{count} balls, it's 1 or more";
         else if (_maxBalls is { } max && count > max) error = $"{count} balls is over plinko '{Name}''s max of {max}";
-        else if (Buckets.Count == 0) error = $"plinko '{Name}' has no buckets";
-        else if (_mode == PlinkoMode.Sum && Buckets.FirstOrDefault(b => !TryNumber(b.Text, out _)) is { } bad)
-            error = $"plinko '{Name}' adds up its buckets, '{bad.Text}' isn't a number";
-        if (error != "" || IsBusy) return false;
+        else if (buckets.Count == 0) error = $"plinko '{Name}' has no buckets";
+        else if (mode == PlinkoMode.Sum && buckets.FirstOrDefault(b => !TryNumber(b, out _)) is { } notNumber)
+            error = $"plinko '{Name}' adds up its buckets, '{notNumber}' isn't a number";
+        if (error != "") return null;
 
-        var drop = new Drop(count, onLand, onDone);
-        for (var i = 1; i <= count; i++) _queue.Enqueue((drop, i));
-        _settledAt = null;
-        _alpha = 1;
-        DropStarted?.Invoke();
-        return true;
+        if (changes != null) Apply(changes);
+        var run = new PlinkoRun(label, count, BoxSetup()) { WhenStarts = whenStarts, WhenEnds = whenEnds, WhenEachLands = whenEachLands };
+        return TryQueue(run) ? run : null;
     }
 
 
 
-    // moves the board on by that much time (the WidgetManager, 50 times a second; the tests). Off, nothing moves. Gives
-    // how many balls hit a pin hard and how many drops finished (for the sounds)
+    // its turn: the board as the drop was queued with, its balls waiting to drop in
+    protected override void OnRunStarting(WidgetRun started)
+    {
+        if (started is not PlinkoRun run) return;
+
+        ClearBalls();
+        _setup = run.Setup;
+        _board = PlinkoBoard.Build(_setup.Rows, _setup.Buckets);
+        _counts = new int[_board.Buckets.Count];
+        _toDrop = run.Balls;
+        _result = null;
+        DropStarted?.Invoke();
+    }
+
+
+
+    // done or skipped: the board's cleared and shows the box's settings again
+    protected override void OnRunEnding(WidgetRun ended, RunOutcome outcome)
+    {
+        _toDrop = 0;
+        _result = null;
+        ClearBalls();
+        ShowBox();
+        LiveChanged?.Invoke();
+    }
+
+
+
+    // moves the board on by that much time (the WidgetManager, 50 times a second; the tests). Only while a drop runs
+    // (never while it's off). Gives how many balls hit a pin hard and whether the drop's last ball landed (for the
+    // sounds); once its result has shown and faded the drop is done
     public (int PinHits, int Wins) Step(double seconds)
     {
-        if (IsDisabled || !IsBusy) return (0, 0);
+        if (IsDisabled || Dropping is not { } run) return (0, 0);
 
         var landed = new List<(Ball Ball, Action Callback)>();
         var pinHits = 0;
@@ -524,26 +581,21 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         while (_carry >= StepSeconds)
         {
             _carry -= StepSeconds;
-            StepOnce(landed, ref pinHits, ref wins);
+            StepOnce(landed, ref pinHits, ref wins, run);
         }
 
-        // When Dones whose result has shown and gone; the result stops showing then too
-        var due = _pendingDone.Where(d => d.Due <= _time).ToList();
-        foreach (var done in due) _pendingDone.Remove(done);
-        if (_result is { } result && _time - result.At >= _resultsSeconds + FadeSeconds) _result = null;
-
-        // landed, all shown for the results time, then fading, then gone
+        // landed, all shown for the results time, then fading with the result
         if (!IsDropping && _balls.Count > 0)
         {
             _settledAt ??= _time; // the steps above keep time moving while landed balls settle
-            var since = _time - _settledAt.Value - _resultsSeconds;
+            var since = _time - _settledAt.Value - _setup.ResultsSeconds;
             _alpha = since <= 0 ? 1 : Math.Max(0, 1 - since / FadeSeconds);
-            if (_alpha <= 0) ClearBalls();
         }
+        var over = _result is { } result && _time - result.At >= _setup.ResultsSeconds + FadeSeconds;
 
         LiveChanged?.Invoke();
-        foreach (var (_, callback) in landed) callback(); // after the step, so a block they run sees the board as it is
-        foreach (var (_, run) in due) run();
+        foreach (var (_, callback) in landed) callback(); // after the step, so a script they run sees the board as it is
+        if (over) Finish(run); // the next drop starts
         return (pinHits, wins);
     }
 
@@ -560,8 +612,8 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         if (_result is not { } result) return null;
 
         var t = _time - result.At;
-        var alpha = Math.Min(1, t / FadeInSeconds) * Math.Clamp((_resultsSeconds + FadeSeconds - t) / FadeSeconds, 0, 1);
-        return t < _resultsSeconds + FadeSeconds ? new(result.Text, result.Color, alpha) : null; // just landed counts (faded in 0)
+        var alpha = Math.Min(1, t / FadeInSeconds) * Math.Clamp((_setup.ResultsSeconds + FadeSeconds - t) / FadeSeconds, 0, 1);
+        return t < _setup.ResultsSeconds + FadeSeconds ? new(result.Text, result.Color, alpha) : null; // just landed counts (faded in 0)
     }
 
 
@@ -570,12 +622,12 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
 
 
-    private void StepOnce(List<(Ball, Action)> landed, ref int pinHits, ref int wins)
+    private void StepOnce(List<(Ball, Action)> landed, ref int pinHits, ref int wins, PlinkoRun run)
     {
         _time += StepSeconds;
-        TrySpawn();
+        TrySpawn(run);
 
-        var gravity = BaseGravity * _gravity;
+        var gravity = BaseGravity * _setup.Gravity;
         foreach (var ball in _balls)
         {
             ball.VY += gravity * StepSeconds;
@@ -595,12 +647,12 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
             foreach (var segment in _board.Segments) CollideSegment(ball, segment);
         }
 
-        if (_ballsCollide) CollideBalls();
+        if (_setup.BallsCollide) CollideBalls();
 
         foreach (var ball in _balls.Where(b => b.Bucket < 0).ToList())
         {
             if (ball.Y - PlinkoBoard.BallR <= _board.BucketTop && _time - ball.Born < StuckSeconds) continue;
-            if (Land(ball, landed)) wins++;
+            if (Land(ball, landed, run)) wins++;
         }
     }
 
@@ -608,20 +660,21 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
     // once Drop Tempo has passed, the next waiting ball gets a random spot in the drop-in area (picked once, never
     // again); it drops in there as soon as no ball is in the way, checked every step
-    private void TrySpawn()
+    private void TrySpawn(PlinkoRun run)
     {
-        if (_queue.Count == 0 || _time - _lastSpawn < _dropTempo) return;
+        if (_toDrop == 0 || _time - _lastSpawn < _setup.DropTempo) return;
 
         _spawnAt ??= ((_random.NextDouble() * 2 - 1) * PlinkoBoard.SpawnHalfWidth, PlinkoBoard.SpawnY + (_random.NextDouble() * 2 - 1) * PlinkoBoard.SpawnHalfHeight);
         var (x, y) = _spawnAt.Value;
         var clear = Math.Pow(2 * PlinkoBoard.BallR + 0.05, 2);
         if (_balls.Any(b => (b.X - x) * (b.X - x) + (b.Y - y) * (b.Y - y) < clear)) return;
 
-        var (drop, number) = _queue.Dequeue();
+        var number = run.Balls - _toDrop + 1;
+        _toDrop--;
         _balls.Add(new Ball
         {
             Id = _nextId++, X = x, Y = y, VX = (_random.NextDouble() - 0.5) * 0.2, VY = 0,
-            Color = WidgetOptionList.Palette[_random.Next(WidgetOptionList.Palette.Count)], Born = _time, Drop = drop, Number = number,
+            Color = WidgetOptionList.Palette[_random.Next(WidgetOptionList.Palette.Count)], Born = _time, Number = number,
         });
         _spawnAt = null;
         _lastSpawn = _time;
@@ -679,8 +732,8 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         var into = ball.VX * nx + ball.VY * ny;
         if (into >= 0) return 0;
 
-        ball.VX -= (1 + _bounciness) * into * nx;
-        ball.VY -= (1 + _bounciness) * into * ny;
+        ball.VX -= (1 + _setup.Bounciness) * into * nx;
+        ball.VY -= (1 + _setup.Bounciness) * into * ny;
         if (nudge)
         {
             var kick = (_random.NextDouble() - 0.5) * 0.25 * -into;
@@ -738,7 +791,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         var closing = (b.VX - a.VX) * nx + (b.VY - a.VY) * ny;
         if (closing >= 0) return;
 
-        var j = -(1 + _bounciness) * closing / 2;
+        var j = -(1 + _setup.Bounciness) * closing / 2;
         a.VX -= j * nx;
         a.VY -= j * ny;
         b.VX += j * nx;
@@ -748,28 +801,26 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
 
     // a ball is in a bucket: counted, its drop told (after the step), and a full bucket lets its oldest ball go. The
-    // drop's last ball: its result shows, and its When Done waits for it to go. True if that finished a drop
-    private bool Land(Ball ball, List<(Ball, Action)> landed)
+    // drop's last ball: its result shows, and the drop is done once that has gone. True if that finished the drop
+    private bool Land(Ball ball, List<(Ball, Action)> landed, PlinkoRun run)
     {
         var index = _board.BucketAt(ball.X);
         ball.Bucket = Math.Max(0, index);
         var text = index >= 0 ? _board.Buckets[index].Text : "";
         if (index >= 0 && index < _counts.Length) _counts[index]++;
 
-        var drop = ball.Drop;
-        drop.Results.Add(text);
+        run.Buckets.Add(text);
         var number = ball.Number;
-        var done = drop.Results.Count == drop.Count;
-        landed.Add((ball, () => drop.OnLand?.Invoke(text, number)));
+        var done = run.Buckets.Count == run.Balls;
+        landed.Add((ball, () => run.WhenEachLands?.Invoke(text, number)));
 
         if (done)
         {
-            var results = drop.Results.ToList();
-            var (resultText, color) = ResultOf(results);
-            _lastResults = results;
+            var (resultText, color) = ResultOf(run.Buckets);
+            run.Result = resultText;
+            _lastResults = run.Buckets.ToList();
             _lastResult = resultText;
             _result = (resultText, color, _time);
-            _pendingDone.Add((_time + _resultsSeconds + FadeSeconds, () => drop.OnDone?.Invoke(results, resultText)));
         }
 
         if (index >= 0) LetOldestGo(index);
@@ -781,7 +832,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
     // the most landed in (the first to get there on a tie, its box the bucket's colour), or the buckets added up (white)
     private (string Text, string Color) ResultOf(IReadOnlyList<string> results)
     {
-        if (_mode == PlinkoMode.Sum)
+        if (_setup.Mode == PlinkoMode.Sum)
         {
             var sum = results.Sum(r => TryNumber(r, out var n) ? n : 0);
             return (sum.ToString("0.##########", System.Globalization.CultureInfo.InvariantCulture), "#FFFFFF");
@@ -832,16 +883,65 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
 
 
-    // the board after its rows or buckets changed; balls already on it carry on, landed ones counted where they are now
-    private void RebuildBoard()
+    // the box's settings as a drop would get them (copies of its buckets, so changing them doesn't change a queued drop)
+    private PlinkoSetup BoxSetup() => new(_rows, Buckets.Select(Copy).ToList(), _gravity, _bounciness, _ballsCollide, _dropTempo,
+        _resultsSeconds, _mode, (_pinSound, _pinVolume), (_winSound, _winVolume), _outputDevice);
+
+
+
+    private static WidgetOption Copy(WidgetOption bucket)
     {
+        var copy = new WidgetOption();
+        copy.SetColor(bucket.Color);
+        copy.SetWeight(bucket.Weight);
+        copy.SetText(bucket.Text);
+        return copy;
+    }
+
+
+
+    // while no drop runs, the board is the box's (drawn as it's set); a running drop keeps its own
+    private void ShowBox()
+    {
+        if (IsRunning) return;
+        _setup = BoxSetup();
         _board = PlinkoBoard.Build(_rows, Buckets);
         _counts = new int[_board.Buckets.Count];
-        foreach (var ball in _balls.Where(b => b.Bucket >= 0))
-        {
-            ball.Bucket = Math.Max(0, _board.BucketAt(ball.X));
-            if (ball.Bucket < _counts.Length) _counts[ball.Bucket]++;
-        }
+    }
+
+
+
+    // what's wrong with a drop's changes ("" if nothing)
+    private static string Check(PlinkoChanges changes)
+    {
+        if (changes.Buckets is { } buckets && WidgetOptionList.Check(buckets, "plinko bucket") is { Length: > 0 } bad) return bad;
+        if (changes.Rows is { } rows && rows is < 1 or > MaxRows) return $"rows {rows} isn't 1 to {MaxRows}";
+        if (changes.Gravity is { } gravity && !(gravity >= 0.1 && gravity <= 10)) return $"gravity {gravity} isn't 0.1 to 10";
+        if (changes.Bounciness is { } bounce && !(bounce is >= 0 and <= 1)) return $"bounciness {bounce} isn't 0 to 1";
+        if (changes.DropTempo is { } tempo && !(tempo >= 0 && tempo <= MaxSeconds)) return $"drop tempo {tempo} isn't 0 to {MaxSeconds} seconds";
+        if (changes.ResultsSeconds is { } shown && !(shown >= 0 && shown <= MaxSeconds)) return $"result time {shown} isn't 0 to {MaxSeconds} seconds";
+        if (changes.PinVolume is { } pin && !(pin is >= 0 and <= 1)) return $"pin volume {pin} isn't 0 to 1";
+        if (changes.WinVolume is { } win && !(win is >= 0 and <= 1)) return $"win volume {win} isn't 0 to 1";
+        return "";
+    }
+
+
+
+    private void Apply(PlinkoChanges changes)
+    {
+        if (changes.Buckets is { } buckets) _buckets.Replace(buckets);
+        if (changes.Rows is { } rows) TrySetRows(rows);
+        if (changes.Gravity is { } gravity) TrySetGravity(gravity);
+        if (changes.Bounciness is { } bounce) TrySetBounciness(bounce);
+        if (changes.BallsCollide is { } collide) SetBallsCollide(collide);
+        if (changes.DropTempo is { } tempo) TrySetDropTempo(tempo);
+        if (changes.ResultsSeconds is { } shown) TrySetResultsSeconds(shown);
+        if (changes.Mode is { } mode) SetMode(mode);
+        if (changes.PinSound is { } pinSound) SetPinSound(pinSound);
+        if (changes.WinSound is { } winSound) SetWinSound(winSound);
+        if (changes.PinVolume is { } pin) TrySetPinVolume(pin);
+        if (changes.WinVolume is { } win) TrySetWinVolume(win);
+        if (changes.OutputDevice is { } device) SetOutputDevice(device);
     }
 
 
@@ -857,6 +957,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
         if (value != field)
         {
             field = value;
+            ShowBox();
             RaiseSettingsChanged();
         }
         return true;
@@ -868,6 +969,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
     {
         if (value == field) return;
         field = value;
+        ShowBox();
         RaiseSettingsChanged();
     }
 
@@ -879,7 +981,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
     private void OnBucketsChanged()
     {
-        RebuildBoard();
+        ShowBox();
         BucketsChanged?.Invoke();
         RaiseSettingsChanged();
     }
@@ -887,7 +989,7 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
 
     // loaded: the board from the saved rows and buckets
-    void IJsonOnDeserialized.OnDeserialized() => RebuildBoard();
+    void IJsonOnDeserialized.OnDeserialized() => ShowBox();
 
 
 
@@ -897,9 +999,8 @@ public sealed class PlinkoWidget : WidgetModel, IJsonOnDeserialized
 
     public override void Dispose()
     {
-        _queue.Clear();
+        base.Dispose();
         _balls.Clear();
-        _pendingDone.Clear();
         _buckets.Changed -= OnBucketsChanged;
         _buckets.Dispose();
     }

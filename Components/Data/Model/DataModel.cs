@@ -530,7 +530,7 @@ public class DataModel : ModelBase
     // default), or a value that fits the type
     // cooldowns (the Cooldown block): true if label last went through at least seconds ago (or never), and then now is
     // its new time, so two runs at once can't both get through; false with how long is left. A label's row is made the
-    // first time it's used (case ignored, e.g. "hydrate-{userLogin}" gives every viewer their own)
+    // first time it's used (case ignored, e.g. "hydrate-{user}" gives every viewer their own)
     public bool UseCooldown(string label, double seconds, DateTime now, out double secondsLeft)
     {
         secondsLeft = 0;

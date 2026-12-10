@@ -6,57 +6,68 @@
              xmlns:ui="using:StreamAssist.Components.Widgets.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- a Wheel's settings (a label and a box per row, a sound's Browse… right after its box), its options under a
-         subheading (scrolling inside the box once they're taller than WidgetListMaxHeight), a divider, then its preview.
-         The divider runs the body's full height (a line keeps its own LineGap zones), the settings and preview pad
-         ContentPadding inside them -->
+    <!-- a Wheel's Queue heading, its spins' settings under Parameters (a label and a box per row, a sound's Browse… right
+         after its box; its options under a subheading, scrolling inside the box once they're taller than
+         WidgetListMaxHeight), a divider, its queue; then a divider and its preview. The vertical divider runs the body's
+         full height (a line keeps its own LineGap zones), both sides pad ContentPadding -->
 
     <Grid ColumnDefinitions="Auto,Auto,*">
 
-        <StackPanel Grid.Column="0" Spacing="{DynamicResource MediumVerticalGap}" VerticalAlignment="Top" Margin="{s:Gap PadAll}">
+        <!-- the left column: its settings and Queue heading padded, a divider edge to edge, then its queue padded -->
+        <StackPanel Grid.Column="0" VerticalAlignment="Top">
+            <StackPanel Spacing="{DynamicResource MediumVerticalGap}" Margin="{s:Gap PadAll}">
+                <ContentControl Content="{Binding Queue}"/>
 
-            <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
-                  RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                <!-- Parameters: the run settings every Add to Queue (and a script's run) starts from; a script's changes are saved here -->
+                <StackPanel Spacing="{DynamicResource MediumVerticalGap}" IsVisible="{Binding Queue.IsParametersOpen}">
+                    <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                          RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
 
-                <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Spin Time (s):" VerticalAlignment="Center"/>
-                <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding SpinSecondsInput}" HorizontalAlignment="Left"
-                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Spin Time (s):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding SpinSecondsInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
 
-                <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Winner Time (s):" VerticalAlignment="Center"/>
-                <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding ShowSecondsInput}" HorizontalAlignment="Left"
-                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                        <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Winner Time (s):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding ShowSecondsInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
 
-                <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Tick Sound:" VerticalAlignment="Center"/>
-                <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
-                    <TextBox Classes="Commit" Text="{Binding TickSoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
-                             PlaceholderText="Empty: the built-in tick"/>
-                    <Button Content="Browse…" Command="{Binding BrowseTickPressedCommand}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Tick Sound:" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBox Classes="Commit" Text="{Binding TickSoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PlaceholderText="Empty: the built-in tick"/>
+                            <Button Content="Browse…" Command="{Binding BrowseTickPressedCommand}" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Win Sound:" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBox Classes="Commit" Text="{Binding WinSoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PlaceholderText="Empty: the built-in chime"/>
+                            <Button Content="Browse…" Command="{Binding BrowseWinPressedCommand}" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="Tick Volume:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="4" Grid.Column="1" Classes="Commit" Text="{Binding TickVolumeInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Classes="Label Colon" Text="Win Volume:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="5" Grid.Column="1" Classes="Commit" Text="{Binding WinVolumeInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" Classes="Label Colon" Text="Output Device:" VerticalAlignment="Center"/>
+                        <ComboBox Grid.Row="6" Grid.Column="1" HorizontalAlignment="Left"
+                                  ItemsSource="{Binding OutputDevices}" SelectedItem="{Binding SelectedOutputDevice}"/>
+                    </Grid>
+
+                    <TextBlock Classes="Label Subheading" Text="Options"/>
+
+                    <!-- a row per option (OptionListView): the empty last row adds one, drag a handle to reorder -->
+                    <ContentControl Content="{Binding Options}"/>
                 </StackPanel>
+            </StackPanel>
 
-                <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Win Sound:" VerticalAlignment="Center"/>
-                <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
-                    <TextBox Classes="Commit" Text="{Binding WinSoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
-                             PlaceholderText="Empty: the built-in chime"/>
-                    <Button Content="Browse…" Command="{Binding BrowseWinPressedCommand}" VerticalAlignment="Center"/>
-                </StackPanel>
+            <Border Classes="Divider"/>
 
-                <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="Tick Volume:" VerticalAlignment="Center"/>
-                <TextBox Grid.Row="4" Grid.Column="1" Classes="Commit" Text="{Binding TickVolumeInput}" HorizontalAlignment="Left"
-                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-
-                <TextBlock Grid.Row="5" Grid.Column="0" Classes="Label Colon" Text="Win Volume:" VerticalAlignment="Center"/>
-                <TextBox Grid.Row="5" Grid.Column="1" Classes="Commit" Text="{Binding WinVolumeInput}" HorizontalAlignment="Left"
-                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-
-                <TextBlock Grid.Row="6" Grid.Column="0" Classes="Label Colon" Text="Output Device:" VerticalAlignment="Center"/>
-                <ComboBox Grid.Row="6" Grid.Column="1" HorizontalAlignment="Left"
-                          ItemsSource="{Binding OutputDevices}" SelectedItem="{Binding SelectedOutputDevice}"/>
-            </Grid>
-
-            <TextBlock Classes="Label Subheading" Text="Options"/>
-
-            <!-- a row per option (OptionListView): the empty last row adds one, drag a handle to reorder -->
-            <ContentControl Content="{Binding Options}"/>
+            <ContentControl Content="{Binding Queue.List}" Margin="{s:Gap PadAll}"/>
         </StackPanel>
 
         <Border Grid.Column="1" Classes="VerticalDivider"/>

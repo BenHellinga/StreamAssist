@@ -463,7 +463,7 @@ internal static partial class EngineChecks
         var chatEvent = EventSubMessage.Parse(
             "{\"metadata\":{\"message_id\":\"x\",\"message_type\":\"notification\",\"message_timestamp\":\"2026-10-28T18:30:00Z\",\"subscription_type\":\"channel.chat.message\",\"subscription_version\":\"1\"},"
             + "\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"broadcaster_user_id\":\"1\",\"broadcaster_user_login\":\"s\",\"broadcaster_user_name\":\"S\",\"chatter_user_id\":\"2\",\"chatter_user_login\":\"v\",\"chatter_user_name\":\"V\",\"message_id\":\"m\",\"message\":{\"text\":\"hi\"},\"color\":\"\",\"badges\":[]}}}").Event!;
-        Check("chat parameter list matches what chat messages give", chatEvent.ChatParameters().Keys.OrderBy(k => k).SequenceEqual(ChatEvents.Chat.Select(p => p.Name).OrderBy(k => k)));
+        Check("chat parameter list matches what chat messages give", chatEvent.ChatParameters(false).Keys.OrderBy(k => k).SequenceEqual(ChatEvents.Chat.Select(p => p.Name).OrderBy(k => k)));
         Check("chat test panel gives the same parameters", ChatEvents.SampleChatParameters("U", "!x", true, false, true).Keys.OrderBy(k => k).SequenceEqual(ChatEvents.Chat.Select(p => p.Name).OrderBy(k => k)));
         foreach (var (key, name) in ChatEvents.All)
         {
@@ -492,6 +492,11 @@ internal static partial class EngineChecks
         Check("gift gives only listed parameters", giftKeys.Length > 0 && giftKeys.All(ChatEvents.Parameters(ChatEvents.GiftSubs).Select(p => p.Name).Contains));
         var cheerKeys = await KeysFor("channel.cheer", """{"user_name":"C","bits":100,"message":"x","is_anonymous":false}""");
         Check("cheer gives only listed parameters", cheerKeys.Length > 0 && cheerKeys.All(ChatEvents.Parameters(ChatEvents.Cheer).Select(p => p.Name).Contains));
+        var streakKeys = await KeysFor("channel.chat.notification", """{"broadcaster_user_name":"Me","chatter_user_name":"W","chatter_user_login":"w","chatter_user_id":"3","notice_type":"watch_streak","message":{"text":"hi"},"watch_streak":{"streak_count":10,"channel_points_awarded":450}}""");
+        var streakListed = ChatEvents.Parameters(ChatEvents.WatchStreak).Select(p => p.Name).ToHashSet();
+        Check("watch streak gives all its listed parameters", streakKeys.Length > 0 && streakKeys.ToHashSet().SetEquals(streakListed));
+        var otherNotice = await KeysFor("channel.chat.notification", """{"chatter_user_name":"W","notice_type":"announcement","message":{"text":"hi"}}""");
+        Check("other chat notifications aren't a watch streak", otherNotice.Length == 0);
 
         // a chat command's list includes what its path captures
         var tree = new MatchTextChatBlock();

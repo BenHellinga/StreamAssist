@@ -109,6 +109,12 @@ public sealed class WidgetsComponentModel : IDisposable
 
 
 
+    // every widget's binding in the config in use (an image party's When Corner Hit), e.g. for a script finding one by label
+    public IEnumerable<BindableModel> BindablesInUse() =>
+        _configs.Selected?.Widgets.OfType<ImagePartyWidget>().Select(widget => widget.CornerBindable).OfType<BindableModel>() ?? [];
+
+
+
     // a widget of the config in use by name, which must be of this kind (null: any). The error is for the block to log
     public bool TryFindWidget(string name, WidgetKind? kind, out WidgetModel widget, out string error)
     {

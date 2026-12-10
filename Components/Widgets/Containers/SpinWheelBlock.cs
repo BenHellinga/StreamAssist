@@ -4,6 +4,8 @@ using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.Widgets.Model;
+using StreamAssist.Core.Utilities;
+using StreamAssist.Scripting;
 
 namespace StreamAssist.Components.Widgets.Containers;
 
@@ -16,7 +18,7 @@ public class SpinWheelBlock : ContainerBlock
 
 
     [JsonIgnore] public override string Name => "Spin Wheel";
-    [JsonIgnore] public override string Description => "Spins the wheel widget named in Widget (picking its winner by weight now) and carries on straight away. Once it has stopped and shown its winner for its Winner Time, the blocks in When Done run with this run's parameters as they were at the start, plus {winner}. Still spinning or showing its last winner, or turned off: nothing happens.";
+    [JsonIgnore] public override string Description => "Queues a spin on the wheel widget named in Widget (after the spins already waiting; its winner is picked by weight when its turn comes) and carries on straight away. Once it has stopped and shown its winner for its Winner Time, the blocks in When Done run with this run's parameters as they were at the start, plus {winner} (not if it was skipped or taken out of the queue). Turned off: nothing happens.";
     [JsonIgnore] public override string? Subgroup => "Wheel";
 
 
@@ -82,7 +84,11 @@ public class SpinWheelBlock : ContainerBlock
     {
         var widget = await _widget.EvaluateAsync(context);
         var endContext = new TriggerContext(TriggerPhase.Once, context.CancellationToken, context.Parameters);
-        Api(context).WidgetsApi.SpinWheel(widget, winner => RunWhenDone(endContext, winner));
+        var ended = UiThread.Later<RunOutcome, string>((outcome, winner) =>
+        {
+            if (outcome == RunOutcome.Finished) RunWhenDone(endContext, winner);
+        })!;
+        Api(context).WidgetsApi.SpinWheel(widget, null, "Block", null, ended);
     }
 
 

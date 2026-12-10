@@ -8,7 +8,9 @@ namespace StreamAssist.Components.Chatbot.Model;
 
 // the last chat messages (the newest MaxMessages), only while the app runs: twitch has no way to read past chat, so
 // the app keeps what it heard. Each is the message's chat parameters (user, message, messageId, ...). Blocks step
-// through it by message id, not by position, so a message arriving meanwhile doesn't move what's being looked at
+// through it by message id, not by position, so a message arriving meanwhile doesn't move what's being looked at.
+// It also knows who has chatted this stream (twitch doesn't say whether a message is someone's first): since the
+// stream went live, or since the app started if it was already live
 public sealed class ChatHistoryModel
 {
     // constants
@@ -24,6 +26,7 @@ public sealed class ChatHistoryModel
 
 
     private readonly List<IReadOnlyDictionary<string, string>> _messages; // oldest first
+    private readonly HashSet<string> _chattersThisStream; // user ids
 
 
 
@@ -50,6 +53,7 @@ public sealed class ChatHistoryModel
     public ChatHistoryModel()
     {
         _messages = [];
+        _chattersThisStream = [];
     }
 
 
@@ -66,6 +70,16 @@ public sealed class ChatHistoryModel
 
         Changed?.Invoke();
     }
+
+
+
+    // the ChatCommandManager calls this for every message it hears: true if it's the chatter's first this stream
+    public bool TryAddChatter(string userId) => userId != "" && _chattersThisStream.Add(userId);
+
+
+
+    // the stream went live: everyone's next message is their first again
+    public void StartNewStream() => _chattersThisStream.Clear();
 
 
 

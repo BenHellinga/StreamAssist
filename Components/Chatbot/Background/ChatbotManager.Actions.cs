@@ -204,7 +204,8 @@ public partial class ChatbotManager
 
             return new(found.Value.GetProperty("id").GetString() ?? "", found.Value.GetProperty("login").GetString() ?? login,
                 found.Value.GetProperty("display_name").GetString() ?? "", found.Value.GetProperty("created_at").GetDateTime().ToUniversalTime(),
-                found.Value.GetProperty("description").GetString() ?? "");
+                found.Value.GetProperty("description").GetString() ?? "",
+                found.Value.TryGetProperty("profile_image_url", out var picture) ? picture.GetString() ?? "" : "");
         }, ct);
 
 

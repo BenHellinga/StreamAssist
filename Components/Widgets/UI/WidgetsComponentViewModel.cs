@@ -22,7 +22,7 @@ public partial class WidgetsComponentViewModel : ViewModelBase
     private readonly WidgetListViewModel _widgetList;
     private readonly WindowLayoutModel _layout;
     private readonly WidgetPaletteViewModel _palette;
-    private readonly BindableEditorViewModel? _editor; // lives in the bottom panel, which disposes it
+    private readonly BindableEditorViewModel? _editor; // shown in the bottom panel, disposed with the tab (by the main window)
     private ImagePartyWidget? _selected; // the one whose binding is open
     [ObservableProperty] private GridLength _widgetListWidth; // bound two-way to the widget list column
 

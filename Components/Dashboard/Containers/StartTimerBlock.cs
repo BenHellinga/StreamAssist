@@ -18,7 +18,7 @@ public class StartTimerBlock : ContainerBlock
 
 
     [JsonIgnore] public override string Name => "Start Timer";
-    [JsonIgnore] public override string Description => "Starts a timer and carries on straight away. When it runs out, the blocks in When Done run with this run's parameters as they were at the start. With no Dock it runs in the background, where nothing can see, pause or stop it; naming a timer dock (in the dashboard config in use) puts it there, to watch and control, found by its name. It only lasts while the app runs. If Running says what happens when one with that name is already going. Repeat starts it again each time it runs out (When Done runs each time) until it's stopped, cancelled or the app closes (with no Dock: until the app closes or this block is removed).";
+    [JsonIgnore] public override string Description => "Starts a timer and carries on straight away. When it runs out, the blocks in When Done run with this run's parameters as they were at the start. It goes on the timer dock named in Dock (empty: the built-in Timers dock, which runs even while it isn't on the dashboard; No Dock: in the background, where nothing shows, pauses or stops it), to watch and control, found by its name. It only lasts while the app runs. If Running says what happens when one with that name is already going. Repeat starts it again each time it runs out (When Done runs each time) until it's stopped, cancelled, this block is removed or the app closes.";
 
 
 

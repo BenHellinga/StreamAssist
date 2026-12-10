@@ -47,6 +47,36 @@ public partial class ClipBodyView : ViewBase
 
 
 
+public partial class AlertBodyView : ViewBase
+{
+    public AlertBodyView()
+    {
+        InitializeComponent();
+    }
+}
+
+
+
+public partial class WidgetQueueView : ViewBase
+{
+    public WidgetQueueView()
+    {
+        InitializeComponent();
+    }
+}
+
+
+
+public partial class WidgetQueueListView : ViewBase
+{
+    public WidgetQueueListView()
+    {
+        InitializeComponent();
+    }
+}
+
+
+
 public partial class ImagePartyBodyView : ViewBase
 {
     public ImagePartyBodyView()

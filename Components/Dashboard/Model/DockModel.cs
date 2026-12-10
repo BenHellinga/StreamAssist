@@ -47,6 +47,7 @@ public sealed class DockModel : IDisposable
     private readonly SoundsModel _sounds;
     private readonly Dictionary<string, bool> _indicatorStates; // by indicator name, case ignored
     private bool _isDisabled;
+    private ObservableCollection<string> _lines;
 
 
 
@@ -57,14 +58,15 @@ public sealed class DockModel : IDisposable
     [JsonIgnore] public string Id => _id;
     [JsonIgnore] public string Name => _name;
     [JsonIgnore] public DockKind Kind => _kind;
-    [JsonIgnore] public ObservableCollection<string> Lines { get; } // a console's messages, "[time] message"
+    [JsonIgnore] public ObservableCollection<string> Lines => _lines; // a console's messages, "[time] message" (App Console: the app's)
     [JsonIgnore] public DockButtonList Buttons => _buttons; // a button dock's rows
     [JsonIgnore] public DockNameList Indicators => _indicators; // an indicator dock's rows
     [JsonIgnore] public DockNameList Variables => _variables; // a variable dock's rows
     [JsonIgnore] public TimersModel Timers => _timers; // a timer dock's running timers
     [JsonIgnore] public SoundsModel Sounds => _sounds; // a sound dock's playing and waiting sounds
     [JsonIgnore] public bool IsDisabled => _isDisabled;
-    [JsonIgnore] public bool CanDisable => _kind != DockKind.Blank;
+    [JsonIgnore] public bool CanDisable => _kind != DockKind.Blank && _id != AppConsoleId; // the app console always shows its failures
+    [JsonIgnore] public bool IsBuiltIn => IsBuiltInId(_id); // the app's own (Timers, TTS, Sounds): can't be renamed or deleted
 
 
 
@@ -159,7 +161,7 @@ public sealed class DockModel : IDisposable
         _id = Guid.NewGuid().ToString("N");
         _name = "";
         _kind = DockKind.Console;
-        Lines = [];
+        _lines = [];
         _buttons = new();
         _indicators = new();
         _variables = new();
@@ -176,6 +178,58 @@ public sealed class DockModel : IDisposable
 
 
     public static DockModel Create(string name, DockKind kind) => new() { _name = name, _kind = kind };
+
+
+
+    // built-in docks: the app has one of each, whatever dashboard config is in use, so what's sent to them with no dock
+    // named (a timer, speech, a sound) always has somewhere to go. Any config's layout can show one (once), taking it
+    // off the layout only hides it. TTS plays one at a time, Sounds all at once (each can be changed, like any sound dock).
+    // App Console shows the app console's lines (the same ones; it can't be turned off, Dock Message can't write to it)
+    public const string TimersId = "builtin-timers";
+    public const string TtsId = "builtin-tts";
+    public const string SoundsId = "builtin-sounds";
+    public const string AppConsoleId = "builtin-app-console";
+
+    public static readonly IReadOnlyList<(string Id, string Name, DockKind Kind, bool WaitUntilDone)> BuiltIns =
+    [
+        (TimersId, "Timers", DockKind.Timer, true),
+        (TtsId, "TTS", DockKind.Sound, true),
+        (SoundsId, "Sounds", DockKind.Sound, false),
+        (AppConsoleId, "App Console", DockKind.Console, true),
+    ];
+
+    public static bool IsBuiltInId(string? id) => BuiltIns.Any(b => b.Id == id);
+
+    public static bool IsBuiltInName(string name) => BuiltIns.Any(b => string.Equals(b.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    // "No Dock" (Docks.None): sent there it runs in the background, so no dock can have that name
+    public const string NoDock = StreamAssist.Scripting.Docks.None;
+
+    public static bool IsNoDock(string? name) => string.Equals(name?.Trim(), NoDock, StringComparison.OrdinalIgnoreCase);
+
+
+
+    // one of BuiltIns as it first is (on, the default for its sounds)
+    public static DockModel CreateBuiltIn((string Id, string Name, DockKind Kind, bool WaitUntilDone) builtIn)
+    {
+        var dock = new DockModel { _id = builtIn.Id, _name = builtIn.Name, _kind = builtIn.Kind };
+        dock._sounds.SetWaitUntilDone(builtIn.WaitUntilDone);
+        dock.ResetBuiltIn(builtIn);
+        return dock;
+    }
+
+
+
+    // a loaded built-in dock keeps its fixed name and kind (only its on / off and sound setting are its own)
+    internal void ResetBuiltIn((string Id, string Name, DockKind Kind, bool WaitUntilDone) builtIn)
+    {
+        _name = builtIn.Name;
+        _kind = builtIn.Kind;
+        if (_id != AppConsoleId) return;
+
+        _lines = StreamAssist.Components.OutputConsole.Model.AppLog.Lines;
+        _isDisabled = false;
+    }
 
 
 

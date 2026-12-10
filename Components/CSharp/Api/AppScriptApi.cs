@@ -42,6 +42,25 @@ public sealed class AppScriptApi(TriggerContext context) : ScriptApiPart(context
 
 
 
+    // on / off like its on/off button (the model saves it)
+    public void SetBindingOn(string label, Switch change) => UiThread.Run(() =>
+    {
+        var bindable = FindBinding(label);
+        var isOn = change switch
+        {
+            Switch.On => true,
+            Switch.Off => false,
+            _ => bindable.IsDisabled,
+        };
+        bindable.SetIsDisabled(!isOn);
+    });
+
+
+
+    public bool IsBindingOn(string label) => UiThread.Run(() => !FindBinding(label).IsDisabled);
+
+
+
     // found on the UI thread, run from this run's thread: what it starts belongs to this run (AsyncLocal flows into it:
     // the depth below, its locks, its limits)
     public async Task<bool> RunScriptAsync(string name, IReadOnlyDictionary<string, string>? parameters = null)
@@ -91,6 +110,34 @@ public sealed class AppScriptApi(TriggerContext context) : ScriptApiPart(context
 
 
     // helpers
+
+
+
+    // the one binding with this label in the configs in use on every tab (UI thread)
+    private static BindableModel FindBinding(string label)
+    {
+        var wanted = label.Trim();
+        if (wanted == "") throw Error("a binding needs a label to be found (type one on it)");
+
+        var found = BindablesInUse().Where(b => string.Equals(b.Label.Trim(), wanted, StringComparison.OrdinalIgnoreCase)).Distinct().ToList();
+        return found.Count switch
+        {
+            1 => found[0],
+            0 => throw Error($"no binding labelled '{wanted}' in the configs in use"),
+            _ => throw Error($"{found.Count} bindings are labelled '{wanted}', give one another label"),
+        };
+    }
+
+
+
+    private static IEnumerable<BindableModel> BindablesInUse() =>
+    [
+        .. GlobalContext.InputComponentModel?.ListModel.BindablesInUse() ?? [],
+        .. GlobalContext.ChatbotComponentModel?.BindablesInUse() ?? [],
+        .. GlobalContext.DashboardComponentModel?.BindablesInUse() ?? [],
+        .. GlobalContext.WidgetsComponentModel?.BindablesInUse() ?? [],
+        .. GlobalContext.ScriptsComponentModel?.BindablesInUse() ?? [],
+    ];
 
 
 

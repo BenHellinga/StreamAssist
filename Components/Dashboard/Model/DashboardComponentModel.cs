@@ -10,8 +10,9 @@ namespace StreamAssist.Components.Dashboard.Model;
 
 
 // the Dashboard tab: what a streamer watches during the stream, as docks laid out in regions (see
-// DashboardConfigModel), one config in use at a time. Blocks find a dock by name in the config in use (TryFindDock);
-// timers and indicator states live on their dock, only while the app runs
+// DashboardConfigModel), one config in use at a time. Blocks find a dock by name (TryFindDock): a built-in one (Timers,
+// TTS, Sounds: the app's, there whatever config is in use, where things sent to no dock go), or one of the config in
+// use. Timers and indicator states live on their dock, only while the app runs
 public sealed class DashboardComponentModel : IDisposable
 {
     // private
@@ -19,7 +20,8 @@ public sealed class DashboardComponentModel : IDisposable
 
 
     private readonly ConfigSet<DashboardConfigModel> _configs;
-    private readonly TimersModel _backgroundTimers; // timers started with no dock: nothing shows or changes them, they just end
+    private readonly List<DockModel> _builtIn; // DockModel.BuiltIns, in that order
+    private readonly TimersModel _backgroundTimers; // timers sent to No Dock: nothing shows or changes them, they just end
 
 
 
@@ -29,6 +31,11 @@ public sealed class DashboardComponentModel : IDisposable
 
     [JsonIgnore] public ConfigSet<DashboardConfigModel> Configs => _configs;
     [JsonIgnore] public DashboardConfigModel? Config => _configs.Selected;
+    [JsonIgnore] public IReadOnlyList<DockModel> BuiltInDocks => _builtIn;
+    [JsonIgnore] public DockModel TimersDock => _builtIn[0]; // a timer with no dock
+    [JsonIgnore] public DockModel TtsDock => _builtIn[1]; // speech with no dock
+    [JsonIgnore] public DockModel SoundsDock => _builtIn[2]; // a sound with no dock
+    [JsonIgnore] public DockModel AppConsoleDock => _builtIn[3]; // the app console's lines
     [JsonIgnore] public TimersModel BackgroundTimers => _backgroundTimers;
 
 
@@ -41,7 +48,34 @@ public sealed class DashboardComponentModel : IDisposable
     private List<DashboardConfigModel> JsonConfigs
     {
         get => _configs.Items.ToList();
-        set => _configs.LoadItems(value);
+        set
+        {
+            _configs.LoadItems(value);
+            foreach (var config in _configs.Items) config.AttachBuiltIn(_builtIn);
+        }
+    }
+
+    // the built-in docks' own settings (on / off, a sound dock's Wait Until Done); one missing or of the wrong kind
+    // starts as new, their names are fixed
+    [JsonInclude] [JsonPropertyName("builtInDocks")]
+    private List<DockModel> JsonBuiltInDocks
+    {
+        get => _builtIn;
+        set
+        {
+            for (var i = 0; i < DockModel.BuiltIns.Count; i++)
+            {
+                var builtIn = DockModel.BuiltIns[i];
+                if (value.FirstOrDefault(d => d.Id == builtIn.Id && d.Kind == builtIn.Kind) is not { } loaded) continue;
+
+                loaded.ResetBuiltIn(builtIn);
+                _builtIn[i].Changed -= OnBuiltInChanged;
+                _builtIn[i].Dispose();
+                _builtIn[i] = loaded;
+                loaded.Changed += OnBuiltInChanged;
+            }
+            foreach (var unused in value.Where(d => !_builtIn.Contains(d))) unused.Dispose();
+        }
     }
 
     [JsonInclude] [JsonPropertyName("selectedConfig")]
@@ -68,9 +102,12 @@ public sealed class DashboardComponentModel : IDisposable
     public DashboardComponentModel()
     {
         _configs = new("dashboard config", () => new DashboardConfigModel());
+        _builtIn = DockModel.BuiltIns.Select(DockModel.CreateBuiltIn).ToList();
         _backgroundTimers = new();
 
         _configs.Changed += OnConfigsChanged;
+        _configs.Added += OnConfigAdded;
+        foreach (var dock in _builtIn) dock.Changed += OnBuiltInChanged;
     }
 
 
@@ -79,20 +116,34 @@ public sealed class DashboardComponentModel : IDisposable
 
 
 
-    // a dock of the config in use by name, which must be of this kind (the error is for the block to log, it starts it
-    // with its own name)
+    // every button's binding in the config in use, e.g. for a script finding one by label
+    public IEnumerable<BindableModel> BindablesInUse() =>
+        _configs.Selected?.Docks.SelectMany(dock => dock.Buttons.Rows).Select(button => button.Bindable).OfType<BindableModel>() ?? [];
+
+
+
+    // a dock by name, which must be of this kind: a built-in one, or one of the config in use (the error is for the
+    // block to log, it starts it with its own name)
     public bool TryFindDock(string name, DockKind kind, out DockModel dock, out string error)
     {
         dock = null!;
         error = "";
 
-        if (Config == null)
+        if (DockModel.IsNoDock(name))
         {
-            error = "no dashboard config";
+            error = $"'{DockModel.NoDock}' isn't a dock (what's sent there runs where nothing can find it)";
             return false;
         }
 
-        if (Config.FindDock(name) is not { } found)
+        var found = _builtIn.FirstOrDefault(d => string.Equals(d.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (found == null && Config == null)
+        {
+            error = $"no dock '{name.Trim()}' (no dashboard config)";
+            return false;
+        }
+
+        found ??= Config!.FindDock(name);
+        if (found == null)
         {
             error = $"no dock '{name.Trim()}'";
             return false;
@@ -110,13 +161,18 @@ public sealed class DashboardComponentModel : IDisposable
 
 
 
-    // where a sound goes (Play Sound, Speak Text): a sound dock's queue, or null for no dock (an empty name: the sound
-    // plays straight away over anything else, and can't be stopped)
-    public bool TryFindSoundQueue(string name, out SoundsModel? sounds, out string error)
+    // where a sound goes (Play Sound, Speak Text): the named sound dock's queue, with no name the built-in one for it
+    // (Sounds or TTS), or null for No Dock (it plays straight away, over anything else, and can't be stopped)
+    public bool TryFindSoundQueue(string name, DockModel fallback, out SoundsModel? sounds, out string error)
     {
-        sounds = null;
+        sounds = fallback.Sounds;
         error = "";
         if (name.Trim() == "") return true;
+        if (DockModel.IsNoDock(name))
+        {
+            sounds = null;
+            return true;
+        }
         if (!TryFindDock(name, DockKind.Sound, out var dock, out error)) return false;
 
         sounds = dock.Sounds;
@@ -129,6 +185,11 @@ public sealed class DashboardComponentModel : IDisposable
     public bool TryWriteToDock(string name, string message, out string error)
     {
         if (!TryFindDock(name, DockKind.Console, out var dock, out error)) return false;
+        if (dock == AppConsoleDock)
+        {
+            error = $"dock '{dock.Name}' is the app console (App Console Message writes there)";
+            return false;
+        }
 
         dock.WriteLine(message);
         return true;
@@ -146,9 +207,10 @@ public sealed class DashboardComponentModel : IDisposable
 
 
 
-    // every timer dock's timers, in every config (a config not in use keeps its timers running), and the ones with no dock
+    // every timer dock's timers, in every config (a config not in use keeps its timers running), the built-in one, and
+    // the ones sent to No Dock
     public List<TimersModel> AllTimers() =>
-        [.. _configs.Items.SelectMany(c => c.Docks).Where(d => d.Kind == DockKind.Timer).Select(d => d.Timers), _backgroundTimers];
+        [.. _configs.Items.SelectMany(c => c.Docks).Where(d => d.Kind == DockKind.Timer).Select(d => d.Timers), TimersDock.Timers, _backgroundTimers];
 
 
 
@@ -190,6 +252,14 @@ public sealed class DashboardComponentModel : IDisposable
 
 
 
+    private void OnConfigAdded(DashboardConfigModel config) => config.AttachBuiltIn(_builtIn);
+
+
+
+    private void OnBuiltInChanged() => Changed?.Invoke();
+
+
+
     // disposal
 
 
@@ -197,7 +267,13 @@ public sealed class DashboardComponentModel : IDisposable
     public void Dispose()
     {
         _configs.Changed -= OnConfigsChanged;
+        _configs.Added -= OnConfigAdded;
         _configs.Dispose();
+        foreach (var dock in _builtIn)
+        {
+            dock.Changed -= OnBuiltInChanged;
+            dock.Dispose();
+        }
         _backgroundTimers.Dispose();
     }
 }

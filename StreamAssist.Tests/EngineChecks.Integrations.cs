@@ -2,6 +2,9 @@ using StreamAssist.Components.OBS.Model;
 using StreamAssist.Components.Spotify.Actions;
 using StreamAssist.Components.Spotify.Background;
 using StreamAssist.Components.Spotify.Model;
+using StreamAssist.Components.Discord.Background;
+using StreamAssist.Components.Discord.Model;
+using System.Text.Json.Nodes;
 using StreamAssist.Components.Spotify.Values;
 using StreamAssist.Components.Data.Model;
 using StreamAssist.Components.Data.Background;
@@ -84,6 +87,35 @@ internal static partial class EngineChecks
 
         // reading
         Check("obs: live scene", Wait(obs.TryGetCurrentSceneAsync()) == (true, "Gaming"));
+        fake.Inputs["Wheel"] = new("browser_source") { Settings = new() { ["url"] = "http://127.0.0.1:8080/widget/Wheel" } };
+        fake.Inputs["Other Page"] = new("browser_source") { Settings = new() { ["url"] = "https://example.com" } };
+        fake.Inputs["No Url"] = new("browser_source");
+        var reloaded = Wait(obs.TryRefreshBrowserSourcesAsync("refresh", url => url.StartsWith("http://127.0.0.1:8080/widget/")));
+        Check("obs: only the browser sources whose address matches are reloaded", reloaded == (true, 1) && fake.Refreshed.SequenceEqual(["Wheel/refreshnocache"]));
+        foreach (var name in new[] { "Wheel", "Other Page", "No Url" }) fake.Inputs.Remove(name);
+        Check("obs: a widget's address is matched by its port, with 127.0.0.1 or localhost", StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, "http://127.0.0.1:8080/widget/Wheel")
+            && StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, " http://LOCALHOST:8080/widget/Small%20Wheel")
+            && !StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, "http://127.0.0.1:8081/widget/Wheel")
+            && !StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, "https://example.com"));
+
+        // OBS connecting while the widget server runs reloads its widget sources (a page OBS loaded too early stays empty)
+        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var widgetPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        var widgetsModel = new StreamAssist.Components.Widgets.Model.WidgetsComponentModel();
+        widgetsModel.TrySetPort(widgetPort);
+        widgetsModel.SetIsEnabled(true);
+        var widgetManager = new StreamAssist.Components.Widgets.Background.WidgetManager(widgetsModel, null, null, obs);
+        fake.Inputs["Wheel"] = new("browser_source") { Settings = new() { ["url"] = StreamAssist.Components.Widgets.Background.WidgetManager.UrlOf(widgetPort, "Wheel") } };
+        fake.Inputs["Other Page"] = new("browser_source") { Settings = new() { ["url"] = "https://example.com" } };
+        fake.Refreshed.Clear();
+        obsModel.SetIsEnabled(false);
+        obsModel.SetIsEnabled(true);
+        Check("obs: connecting reloads the widgets' browser sources, only those", Until(() => obs.IsConnected) && Until(() => fake.Refreshed.Count > 0)
+            && fake.Refreshed.SequenceEqual(["Wheel/refreshnocache"]));
+        widgetManager.Dispose();
+        foreach (var name in new[] { "Wheel", "Other Page" }) fake.Inputs.Remove(name);
         Check("obs: scenes top to bottom", Wait(obs.TryGetScenesAsync()).Value!.SequenceEqual(new[] { "Gaming", "Just Chatting" }));
         Check("obs: sources of the live scene, top to bottom", Wait(obs.TryGetSourcesAsync("")).Value!.SequenceEqual(new[] { "Cam", "Title" }));
         Check("obs: sources of a named scene", Wait(obs.TryGetSourcesAsync("Just Chatting")).Value!.SequenceEqual(new[] { "Cam" }));
@@ -134,6 +166,35 @@ internal static partial class EngineChecks
         Check("obs resize: grows and shrinks by a percent, the bottom-right corner stays put", Near(grown.Width, before.Width * 1.5) && Near(grown.Right, before.Right) && Near(grown.Bottom, before.Bottom)
             && Near(shrunk.Width, before.Width * 0.75) && Near(shrunk.Right, before.Right) && Near(shrunk.Bottom, before.Bottom));
         Check("obs resize: set to a size, same corner", Near(setTo.Width, 100) && Near(setTo.Right, before.Right) && Near(setTo.Bottom, before.Bottom));
+        // moving places the chosen point, whatever the source's alignment (Title is 100 x 100 now)
+        var obsApi = new StreamAssist.Components.CSharp.Api.ObsScriptApi(ctx);
+        var title = fake.Scenes["Gaming"][1].Transform;
+        double PositionX() => title["positionX"]!.GetValue<double>();
+        double PositionY() => title["positionY"]!.GetValue<double>();
+        obsApi.MoveAsync("Title", 1920, 1080, StreamAssist.Scripting.ObsAnchor.BottomRight, "Gaming").GetAwaiter().GetResult();
+        var movedTopLeftAligned = Corner();
+        title["alignment"] = 0; // centre-aligned: OBS's Position is its centre
+        obsApi.MoveAsync("Title", 1920, 1080, StreamAssist.Scripting.ObsAnchor.BottomRight, "Gaming").GetAwaiter().GetResult();
+        var (centreAlignedX, centreAlignedY) = (PositionX(), PositionY());
+        obsApi.MoveAsync("Title", 500, 300, scene: "Gaming").GetAwaiter().GetResult();
+        Check("obs move: a point lands on x, y whatever the alignment, centre by default, size kept",
+            Near(movedTopLeftAligned.Right, 1920) && Near(movedTopLeftAligned.Bottom, 1080) && Near(movedTopLeftAligned.Width, 100)
+            && Near(centreAlignedX, 1870) && Near(centreAlignedY, 1030) && Near(PositionX(), 500) && Near(PositionY(), 300));
+
+        // profiles: read, switch (any case), never under a running stream or recording
+        bool Profiles(Func<Task> call) { try { call().GetAwaiter().GetResult(); return true; } catch (StreamAssist.Scripting.StreamAssistException) { return false; } }
+        Check("obs profiles: the one in use and every one", obsApi.GetProfileAsync().GetAwaiter().GetResult() == "Main"
+            && obsApi.GetProfilesAsync().GetAwaiter().GetResult().SequenceEqual(new[] { "Main", "Alt" }));
+        Check("obs profiles: switching takes any case", Profiles(() => obsApi.SetProfileAsync(" alt ")) && fake.CurrentProfile == "Alt");
+        var pe = Errors();
+        Check("obs profiles: an unknown profile fails once", !Profiles(() => obsApi.SetProfileAsync("Nope")) && Errors() == pe + 1
+            && LastError().Contains("error - can't switch to obs profile 'Nope' (no such profile)") && fake.CurrentProfile == "Alt");
+        fake.Streaming = true;
+        Check("obs profiles: not while streaming", !Profiles(() => obsApi.SetProfileAsync("Main")) && LastError().Contains("(streaming)") && fake.CurrentProfile == "Alt"
+            && Profiles(() => obsApi.SetProfileAsync("Alt")));
+        fake.Streaming = false;
+        Check("obs profiles: switching back", Profiles(() => obsApi.SetProfileAsync("Main")) && fake.CurrentProfile == "Main");
+        title["alignment"] = 5;
         Check("obs blocks: filters on, off and toggled", RunObs(Block(new SetObsFilterAction().Pick("Change", "Off"), "Title", "Glow")) && fake.Filters["Title/Glow"] == false
             && RunObs(Block(new SetObsFilterAction(), "Title", "Glow")) && fake.Filters["Title/Glow"]);
         fake.Streaming = true; fake.StreamMs = 7_200_000; fake.Recording = false;
@@ -301,6 +362,123 @@ internal static partial class EngineChecks
 
 
 
+    // ---- Discord: the Discord app's pipe (login, mute / deafen) and webhook posts, against a pretend discord ----
+    private static void Discord()
+    {
+        int Errors() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.Count(l => l.Contains("] error - ")); }
+        string LastError() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.Last(l => l.Contains("] error - ")); }
+        string LastWarning() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.LastOrDefault(l => l.Contains("] warning - ")) ?? ""; }
+        int Prompts() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.Count(l => l.Contains("] prompt - ")); }
+        string LastPrompt() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.LastOrDefault(l => l.Contains("] prompt - ")) ?? ""; }
+        bool Until(Func<bool> done)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                if (done()) return true;
+                Thread.Sleep(30);
+            }
+            return false;
+        }
+
+        using var fake = new FakeDiscord();
+        var store = new MemoryDiscordLoginStore();
+        var model = new DiscordComponentModel();
+        var discord = new DiscordManager(model, store, fake.PipeName);
+
+        // connecting: missing details, discord not open, a client id discord doesn't know
+        Check("discord: off until asked", !discord.IsConnected && discord.Status == ConnectionStatus.NotConnected);
+        var e0 = Errors();
+        model.SetIsEnabled(true);
+        Check("discord: no client id fails with one error", Until(() => discord.Status == ConnectionStatus.Failed) && Errors() == e0 + 1
+            && LastError().Contains("error - can't connect to discord, no client id"));
+        model.SetCredentials(" my-app ", "");
+        Check("discord: no client secret fails", Until(() => Errors() == e0 + 2) && LastError().Contains("error - can't connect to discord, no client secret"));
+
+        var closedModel = new DiscordComponentModel();
+        closedModel.SetCredentials("my-app", "secret");
+        using (var closed = new DiscordManager(closedModel, new MemoryDiscordLoginStore(), "test-discord-nobody"))
+        {
+            closedModel.SetIsEnabled(true);
+            Check("discord: discord not open fails", Until(() => closed.Status == ConnectionStatus.Failed) && LastError().Contains("error - can't connect to discord (discord isn't open)"));
+        }
+        model.SetCredentials("bad", "secret");
+        Check("discord: a client id discord doesn't know fails with its reason", Until(() => discord.Status == ConnectionStatus.Failed)
+            && LastError().Contains("error - can't connect to discord (Invalid Client ID)"));
+
+        // the first login: discord's popup, then the code becomes a login kept with the app that made it
+        var p0 = Prompts();
+        model.SetCredentials(" my-app ", " secret ");
+        Check("discord: the first time it asks for discord's popup", Until(() => Prompts() == p0 + 1) && LastPrompt().Contains("prompt - discord login, press authorize in discord")
+            && Until(() => discord.StatusMessage == "Waiting for approval") && fake.AuthorizeArgs?["client_id"]?.GetValue<string>() == "my-app"
+            && fake.AuthorizeArgs["scopes"]!.AsArray().Select(s => s!.GetValue<string>()).SequenceEqual(new[] { "rpc", "rpc.voice.read", "rpc.voice.write" }));
+        fake.Approve();
+        Check("discord: approving connects", Until(() => discord.Status == ConnectionStatus.Connected) && discord.StatusMessage == "Connected to Budder" && discord.IsConnected);
+        Check("discord: the code is exchanged with the secret and redirect", fake.TokenForm.Contains("client_secret=secret") && fake.TokenForm.Contains("redirect_uri=http%3a%2f%2flocalhost", StringComparison.OrdinalIgnoreCase));
+        Check("discord: the login is kept with the app that made it", store.Login is { ClientId: "my-app", RefreshToken: FakeDiscord.GoodRefreshToken } && store.Login.AccessToken == fake.Token);
+
+        model.SetIsEnabled(false);
+        Check("discord: disconnecting keeps the login", Until(() => discord.Status == ConnectionStatus.NotConnected) && !discord.IsConnected && store.Login.RefreshToken != "");
+        var p1 = Prompts();
+        model.SetIsEnabled(true);
+        Check("discord: connecting again uses the saved login", Until(() => discord.Status == ConnectionStatus.Connected) && Prompts() == p1 && fake.Authorizes == 1 && fake.Refreshes == 0);
+
+        store.Login.ExpiresAt = DateTime.UtcNow.AddHours(1);
+        model.Reconnect();
+        Check("discord: a login with under a day left is refreshed", Until(() => discord.Status == ConnectionStatus.Connected && fake.Refreshes == 1) && store.Login.AccessToken == fake.Token
+            && store.Login.ExpiresAt > DateTime.UtcNow.AddDays(6));
+
+        // the api
+        StreamAssist.Shell.GlobalContext.DiscordManager = discord;
+        StreamAssist.Shell.GlobalContext.DiscordComponentModel = model;
+        var api = new StreamAssist.Components.CSharp.Api.ScriptApi(new TriggerContext(TriggerPhase.Once, default)).Discord;
+        bool Runs(Func<Task> call) { try { call().GetAwaiter().GetResult(); return true; } catch (StreamAssist.Scripting.StreamAssistException) { return false; } }
+
+        Check("discord api: connected", api.IsConnected);
+        Check("discord api: toggle deafens, toggle again undeafens", Runs(() => api.SetDeafenedAsync(StreamAssist.Scripting.Switch.Toggle)) && fake.Deaf
+            && api.IsDeafenedAsync().GetAwaiter().GetResult() && Runs(() => api.SetDeafenedAsync(StreamAssist.Scripting.Switch.Toggle)) && !fake.Deaf);
+        Check("discord api: on / off set it", Runs(() => api.SetMutedAsync(StreamAssist.Scripting.Switch.On)) && fake.Mute && api.IsMutedAsync().GetAwaiter().GetResult()
+            && Runs(() => api.SetMutedAsync(StreamAssist.Scripting.Switch.On)) && fake.Mute && Runs(() => api.SetMutedAsync(StreamAssist.Scripting.Switch.Off)) && !fake.Mute);
+
+        // posting: through the webhook, whether or not the app is connected
+        var e1 = Errors();
+        Check("discord api: posting without a webhook fails once", !Runs(() => api.PostAsync("live!")) && Errors() == e1 + 1 && LastError().Contains("error - can't post to discord, no webhook set"));
+        model.SetWebhookUrl($" {fake.WebhookUrl} ");
+        Check("discord api: a post goes to the webhook and may ping", Runs(() => api.PostAsync("@everyone live!")) && fake.Posts.Count == 1
+            && JsonNode.Parse(fake.Posts[0])!["content"]!.GetValue<string>() == "@everyone live!"
+            && JsonNode.Parse(fake.Posts[0])!["allowed_mentions"]!["parse"]!.AsArray().Any(p => p!.GetValue<string>() == "everyone"));
+        Check("discord api: empty and too long posts are refused before sending", !Runs(() => api.PostAsync("  ")) && !Runs(() => api.PostAsync(new string('a', 2001))) && fake.Posts.Count == 1);
+        model.SetWebhookUrl(fake.GoneWebhookUrl);
+        Check("discord api: a deleted webhook says so", !Runs(() => api.PostAsync("hi")) && LastError().Contains("error - can't post to discord (webhook not found, it may have been deleted)"));
+        model.SetWebhookUrl(fake.WebhookUrl);
+
+        // discord closing: said once, later requests say it isn't connected, posting still works
+        fake.CloseClient();
+        Check("discord: discord closing disconnects, said once", Until(() => discord.Status == ConnectionStatus.Failed) && discord.StatusMessage == "Disconnected"
+            && LastWarning().Contains("warning - discord disconnected (discord closed)") && !api.IsConnected);
+        var e2 = Errors();
+        Check("discord api: deafening while disconnected fails once", !Runs(() => api.SetDeafenedAsync(StreamAssist.Scripting.Switch.On)) && Errors() == e2 + 1
+            && LastError().Contains("error - can't deafen in discord, discord not connected"));
+        Check("discord api: posting doesn't need the connection", Runs(() => api.PostAsync("still here")) && fake.Posts.Count == 2);
+        model.Reconnect();
+        Check("discord: retry connects with the saved login", Until(() => discord.Status == ConnectionStatus.Connected) && fake.Authorizes == 1);
+
+        // a login discord took back asks again
+        fake.Token = "revoked";
+        store.Login.ExpiresAt = DateTime.UtcNow.AddDays(5);
+        var p2 = Prompts();
+        model.Reconnect();
+        Check("discord: a taken back login asks for the popup again", Until(() => Prompts() == p2 + 1) && Until(() => discord.StatusMessage == "Waiting for approval"));
+        fake.Approve();
+        Check("discord: and connects once approved", Until(() => discord.Status == ConnectionStatus.Connected) && fake.Authorizes == 2);
+
+        StreamAssist.Shell.GlobalContext.DiscordManager = null;
+        StreamAssist.Shell.GlobalContext.DiscordComponentModel = null;
+        discord.Dispose();
+    }
+
+
+
     // ---- Voicemeeter channels and Twitch info blocks (no Voicemeeter or Twitch here: they say so and stop) ----
     private static void VoicemeeterAndTwitchInfo()
     {
@@ -349,7 +527,7 @@ internal static partial class EngineChecks
         Check("twitch info: Viewers reads a whole number", stream.Kind == ValueKind.Int);
         var follow = (GetFollowerInfoBlock)BlockResolver.DeepCopy(new GetFollowerInfoBlock().Pick("Setting", "Followed On"))!;
         Check("twitch info: saved and loaded keeps the setting and type", follow.Picked("Setting") == "Followed On" && follow.Kind == ValueKind.Text);
-        Check("twitch info: user starts as whoever triggered it", ((ValueSlot)new GetTwitchUserBlock().Slots[1]).Text == "{userLogin}" && ((ValueSlot)new ShoutoutAction().Slots[0]).Text == "{userLogin}");
+        Check("twitch info: user starts as whoever triggered it", ((ValueSlot)new GetTwitchUserBlock().Slots[1]).Text == "{user}" && ((ValueSlot)new ShoutoutAction().Slots[0]).Text == "{user}");
 
         // twitch blocks without twitch: one error each, the run stops
         var chatbot = new ChatbotManager(Chatbot());
@@ -360,7 +538,7 @@ internal static partial class EngineChecks
             var list = new ListBlock();
             ((BlockSlotList)list.Slots[0]).TryInsertBlock(block, 0);
             ((BlockSlotList)list.Slots[0]).TryInsertBlock(new RecordBlock { Tag = "after" }, 1);
-            list.SafeRunAsync(new TriggerContext(TriggerPhase.Once, default, new Dictionary<string, string> { ["userLogin"] = "viewer" })).GetAwaiter().GetResult();
+            list.SafeRunAsync(new TriggerContext(TriggerPhase.Once, default, new Dictionary<string, string> { ["user"] = "viewer", ["userLogin"] = "viewer" })).GetAwaiter().GetResult();
             return RecordBlock.Log.Count == 0 ? LastError() : "ran on";
         }
         Check("twitch: unban, not connected", RunTwitch(new UnbanUserAction()).Contains("can't unban 'viewer', twitch not connected"));
@@ -409,5 +587,9 @@ internal static partial class EngineChecks
         Check("kokoro: a dropdown name finds its speaker, others aren't Kokoro voices",
             StreamAssist.Components.Audio.Background.KokoroVoices.TryFind("Kokoro: Heart (US, female)", out var heart) && heart == 3
             && !StreamAssist.Components.Audio.Background.KokoroVoices.TryFind("Microsoft David Desktop", out _));
+        var details = StreamAssist.Components.Audio.Background.KokoroVoices.Details;
+        Check("kokoro: each voice's language, accent and gender (both US and UK are English)", details.Count == 54
+            && details[3] == ("Kokoro: Heart (US, female)", "English", "US", true) && details[26] == ("Kokoro: George (UK, male)", "English", "UK", false)
+            && details[37] == ("Kokoro: Alpha (Japanese, female)", "Japanese", "Japanese", true));
     }
 }

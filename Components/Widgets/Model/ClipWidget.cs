@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
 using StreamAssist.Components.OutputConsole.Model;
+using StreamAssist.Scripting;
 
 namespace StreamAssist.Components.Widgets.Model;
 
@@ -14,17 +15,27 @@ public sealed record ClipInfo(string Id, string Url, string Title, string Channe
 
 
 
-// the clip playing, and when it started
-public sealed record ClipPlay(ClipInfo Clip, DateTime StartedAt);
+// one queued clip: the clip picked for it (when it was asked for), its row's label the channel's name unless the
+// caller gave one
+public sealed class ClipRun(string label, ClipInfo clip) : WidgetRun(label)
+{
+    public ClipInfo Clip { get; } = clip;
+}
 
 
 
-// plays Twitch clips on stream (the Play Clip block, or its box's Play Clip, picks a random one from a channel, e.g. a
-// shoutout's): its page shows Twitch's own clip player, with sound, for the clip's length (plus a moment for the player
-// to load). Clips asked for while one plays wait in a queue and play in turn; Next skips to the next one, Stop ends it
-// and empties the queue. Its settings are saved; what's playing and queued only live while the app runs. The
-// WidgetManager times each clip (FinishPlay) and fetches the clips its box asks for (ClipRequested), its pages show them
-public sealed class ClipWidget : WidgetModel
+// what a clip request changes on its widget first (null: as it is): these become the box's settings. MaxClipSeconds 0
+// means any length
+public sealed record ClipChanges(double? MaxClipSeconds = null, int? TopClips = null);
+
+
+
+// plays Twitch clips on stream (a script, the Play Clip block, or its box's Add to Queue picks a random one from a channel,
+// e.g. a shoutout's): its page shows Twitch's own clip player, with sound, for the clip's length (plus a moment for the
+// player to load). Clips are queued and play in turn; its box lists them (skip, remove one, clear). Its settings are
+// saved; the queue only lives while the app runs. The WidgetManager times each clip (Finish) and fetches the clips its
+// box asks for (ClipRequested), its pages show them
+public sealed class ClipWidget : QueueWidget
 {
     // constants
 
@@ -42,9 +53,6 @@ public sealed class ClipWidget : WidgetModel
 
     private double? _maxClipSeconds; // clips longer than this aren't picked, null: any length
     private int _topClips; // a clip is picked from this many of the most viewed (of those short enough)
-    private ClipPlay? _playing;
-    private Action? _onDone;
-    private readonly Queue<(ClipInfo Clip, Action? OnDone)> _queue;
     private ClipInfo? _lastClip;
 
 
@@ -56,15 +64,10 @@ public sealed class ClipWidget : WidgetModel
     [JsonIgnore] public override WidgetKind Kind => WidgetKind.Clip;
     [JsonIgnore] public double? MaxClipSeconds => _maxClipSeconds;
     [JsonIgnore] public int TopClips => _topClips;
-    [JsonIgnore] public ClipPlay? Playing => _playing; // null while nothing plays
-    [JsonIgnore] public bool IsPlaying => _playing != null;
-    [JsonIgnore] public int QueueCount => _queue.Count; // waiting after the one playing
-    [JsonIgnore] public IReadOnlyList<ClipInfo> Queued => _queue.Select(q => q.Clip).ToList();
+    [JsonIgnore] public ClipRun? Playing => Current as ClipRun; // null while nothing plays
+    [JsonIgnore] public bool IsPlaying => IsRunning;
     [JsonIgnore] public ClipInfo? LastClip => _lastClip; // the last one played this session
-
-    // what it's doing, in a few words: "Idle", "Now playing: Hoss", "Now playing: Hoss, and 8 more"
-    [JsonIgnore] public string Status => _playing is not { } play ? "Idle"
-        : _queue.Count == 0 ? $"Now playing: {play.Clip.Channel}" : $"Now playing: {play.Clip.Channel}, and {_queue.Count} more";
+    [JsonIgnore] public override bool PausesRuns => false; // Twitch's player can't be paused from here: paused, only the queue waits
 
 
 
@@ -92,8 +95,6 @@ public sealed class ClipWidget : WidgetModel
 
 
 
-    public event Action? PlayStarted;
-    public event Action? PlaybackChanged; // a clip started or ended, or the queue changed
     public event Action<ClipWidget, string>? ClipRequested; // its box asked for a clip of this channel (the WidgetManager fetches one)
 
 
@@ -106,9 +107,6 @@ public sealed class ClipWidget : WidgetModel
     {
         _maxClipSeconds = null;
         _topClips = MaxTopClips;
-        _playing = null;
-        _onDone = null;
-        _queue = new();
         _lastClip = null;
     }
 
@@ -160,11 +158,26 @@ public sealed class ClipWidget : WidgetModel
 
 
 
+    // what's wrong with a request's changes ("" if nothing), then made the widget's own
+    public string CheckChanges(ClipChanges changes) =>
+        changes.MaxClipSeconds is { } max && !(max >= 0 && max <= MaxSeconds) ? $"max length {max} isn't 0 (any) to {MaxSeconds} seconds"
+        : changes.TopClips is { } top && top is < 1 or > MaxTopClips ? $"top {top} isn't 1 to {MaxTopClips}" : "";
+
+
+
+    public void Apply(ClipChanges changes)
+    {
+        if (changes.MaxClipSeconds is { } max) TrySetMaxClipSeconds(max == 0 ? null : max);
+        if (changes.TopClips is { } top) TrySetTopClips(top);
+    }
+
+
+
     // public api: playing
 
 
 
-    // its box's Play Clip: a random clip of that channel, fetched by the WidgetManager, then played or queued
+    // its box's Add to Queue: a random clip of that channel, fetched by the WidgetManager, then queued
     public bool TryRequestClip(string channel)
     {
         var name = channel.Trim().TrimStart('@');
@@ -181,83 +194,17 @@ public sealed class ClipWidget : WidgetModel
 
 
 
-    // plays the clip now, or queues it after the ones waiting while one plays. False (quietly nothing) while it's off.
-    // onDone runs once it has ended (or been skipped)
-    public bool TryPlay(ClipInfo clip, Action? onDone, DateTime? now = null)
+    // queued (playing now if nothing is). Null (quietly nothing) while it's off. An empty label is the channel's name
+    public ClipRun? TryQueueClip(ClipInfo clip, string label, Action? whenStarts = null, Action<RunOutcome>? whenEnds = null)
     {
-        if (IsDisabled) return false;
-
-        _queue.Enqueue((clip, onDone));
-        if (!IsPlaying) StartNext(now);
-        else PlaybackChanged?.Invoke();
-        return true;
+        var run = new ClipRun(label.Trim() == "" ? clip.Channel : label, clip) { WhenStarts = whenStarts, WhenEnds = whenEnds };
+        return TryQueue(run) ? run : null;
     }
 
 
 
-    // the box's Next: this clip ends now (its When Done runs), the next one plays
-    public void Next() => FinishPlay(_playing)?.Invoke();
-
-
-
-    // the box's Stop: this clip ends now (its When Done runs), the waiting ones are dropped (theirs never run)
-    public void Stop()
+    protected override void OnRunStarting(WidgetRun run)
     {
-        _queue.Clear();
-        FinishPlay(_playing)?.Invoke();
-        PlaybackChanged?.Invoke();
-    }
-
-
-
-    // that clip has ended (the WidgetManager, once its time is up; Next and Stop, early): the next one waiting plays.
-    // Only that play: an old clip's timing doesn't end a newer one. Gives back its callback (Play Clip's When Done)
-    // for the caller to run
-    public Action? FinishPlay(ClipPlay? play)
-    {
-        if (_playing == null || _playing != play) return null;
-
-        var onDone = _onDone;
-        _playing = null;
-        _onDone = null;
-        StartNext(null);
-        if (_playing == null)
-        {
-            PlaybackChanged?.Invoke();
-            RaiseDrawChanged();
-        }
-        return onDone;
-    }
-
-
-
-    // helpers
-
-
-
-    private void StartNext(DateTime? now)
-    {
-        if (_queue.Count == 0) return;
-
-        var (clip, onDone) = _queue.Dequeue();
-        _playing = new(clip, now ?? DateTime.UtcNow);
-        _lastClip = clip;
-        _onDone = onDone;
-        PlayStarted?.Invoke();
-        PlaybackChanged?.Invoke();
-        RaiseDrawChanged();
-    }
-
-
-
-    // disposal
-
-
-
-    public override void Dispose()
-    {
-        _queue.Clear();
-        _playing = null;
-        _onDone = null;
+        if (run is ClipRun clip) _lastClip = clip.Clip;
     }
 }

@@ -22,7 +22,7 @@ public partial class ScriptsComponentViewModel : ViewModelBase, IDroppable
 
 
     private readonly ScriptsComponentModel _model;
-    private readonly BindableEditorViewModel _editor; // lives in the bottom panel, which disposes it
+    private readonly BindableEditorViewModel _editor; // shown in the bottom panel, disposed with the tab (by the main window)
     private readonly ConfigBarViewModel _configBar;
     private ScriptsConfigModel? _config; // the one shown
     private ScriptModel? _selected; // the one open in the editor

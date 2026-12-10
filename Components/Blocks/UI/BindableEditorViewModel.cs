@@ -55,7 +55,7 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
     [ObservableProperty] private bool _isParametersOpen; // the Parameters list is expanded (stays open between bindings)
     [ObservableProperty] private GridLength _blockListWidth; // bound two-way to the block list column
     [ObservableProperty] private bool _isCSharp; // the binding runs its C# script: the panel shows the script's controls, not blocks
-    [ObservableProperty] private string _compileOutput; // the script's compiles this session, e.g. "[14:02:11] compiled"
+    [ObservableProperty] private string _output; // the script's compiles, Prints and errors this session, e.g. "[14:02:11] compiled"
     [ObservableProperty] private string _loopLimitInput; // the script's limits in seconds, "Off" for none (applied on leave)
     [ObservableProperty] private string _runLimitInput;
     [ObservableProperty] private string _lockWaitInput;
@@ -96,7 +96,7 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
         _parameters = [];
         _isParametersOpen = false;
         _isCSharp = false;
-        _compileOutput = "";
+        _output = "";
         _loopLimitInput = "";
         _runLimitInput = "";
         _lockWaitInput = "";
@@ -108,7 +108,7 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
         _blockListWidth = new(_layout.GetPanelSize(WindowLayoutModel.BlockListPanel, 200));
 
         _layout.PanelSizeChanged += OnLayoutPanelSizeChanged;
-        if (GlobalContext.ScriptManager is { } scripts) scripts.CompileLogChanged += OnScriptCompileLogChanged;
+        if (GlobalContext.ScriptManager is { } scripts) scripts.OutputChanged += OnScriptOutputChanged;
     }
 
 
@@ -141,6 +141,7 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
     public void SetParameters(IReadOnlyList<ParameterInfo>? parameters)
     {
         Parameters = parameters ?? [];
+        WriteScriptParameters();
 
         foreach (var row in TestParameters) row.Edited -= OnTestParameterEdited;
         TestParameters.Clear();
@@ -205,6 +206,7 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
 
         _bindable.SwitchToCSharp();
         if (_bindable.ScriptId is { } id) GlobalContext.ScriptManager?.TryCreateScript(id, Label, IsHeldTrigger);
+        WriteScriptParameters();
     }
 
 
@@ -221,6 +223,7 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
 
         if (!scripts.TryCreateScript(id, Label, IsHeldTrigger)) return;
         scripts.UpdateTitle(id, Label);
+        WriteScriptParameters();
         scripts.TryOpenInVsCode(id);
     }
 
@@ -322,31 +325,41 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
     private void OnBindableModeChanged()
     {
         IsCSharp = _bindable?.IsCSharp ?? false;
-        UpdateCompileOutput();
+        UpdateOutput();
     }
 
 
 
-    private void OnScriptCompileLogChanged(string id)
+    private void OnScriptOutputChanged(string id)
     {
-        if (id == _bindable?.ScriptId) UpdateCompileOutput();
+        if (id == _bindable?.ScriptId) UpdateOutput();
     }
 
 
 
-    // what the script's compiles said this session, one text like the console's (so it can be selected across lines)
-    private void UpdateCompileOutput()
+    // what the script's compiles, Prints and errors said this session, one text like the console's (so it can be
+    // selected across lines)
+    private void UpdateOutput()
     {
-        var lines = _bindable?.ScriptId is { } id ? GlobalContext.ScriptManager?.CompileLog(id) : null;
-        CompileOutput = string.Join('\n', lines ?? []);
+        var lines = _bindable?.ScriptId is { } id ? GlobalContext.ScriptManager?.Output(id) : null;
+        Output = string.Join('\n', lines ?? []);
     }
 
 
 
-    // Clear above the compile output
-    [RelayCommand] private void OnClearCompileOutputPressed()
+    // Clear above the output
+    [RelayCommand] private void OnClearOutputPressed()
     {
-        if (_bindable?.ScriptId is { } id) GlobalContext.ScriptManager?.ClearCompileLog(id);
+        if (_bindable?.ScriptId is { } id) GlobalContext.ScriptManager?.ClearOutput(id);
+    }
+
+
+
+    // a C# binding's typed parameters (its script's P) follow its Parameters list
+    private void WriteScriptParameters()
+    {
+        if (_bindable is not { IsCSharp: true, ScriptId: { } id }) return;
+        GlobalContext.ScriptManager?.WriteParameters(id, Parameters);
     }
 
 
@@ -475,7 +488,7 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
         ClearBindable();
 
         _layout.PanelSizeChanged -= OnLayoutPanelSizeChanged;
-        if (GlobalContext.ScriptManager is { } scripts) scripts.CompileLogChanged -= OnScriptCompileLogChanged;
+        if (GlobalContext.ScriptManager is { } scripts) scripts.OutputChanged -= OnScriptOutputChanged;
         _palette.Dispose();
 
         foreach (var row in TestParameters) row.Edited -= OnTestParameterEdited;

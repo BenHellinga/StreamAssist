@@ -5,6 +5,8 @@ using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.Widgets.Model;
+using StreamAssist.Core.Utilities;
+using StreamAssist.Scripting;
 
 namespace StreamAssist.Components.Widgets.Containers;
 
@@ -17,7 +19,7 @@ public class PlayClipBlock : ContainerBlock
 
 
     [JsonIgnore] public override string Name => "Play Clip";
-    [JsonIgnore] public override string Description => "Plays a random clip from the Twitch channel named in Channel (one of its Top most viewed no longer than Max Length, as the widget is set) on the clip widget named in Widget, with sound (after the ones already waiting, if one is playing), and carries on straight away with {clipTitle}, {clipUrl} and {channel}. Once it has ended (or been skipped with Next), When Done runs with them too. A channel with no clips (that fit) runs No Clips instead, with {channel}. Turned off: nothing happens.";
+    [JsonIgnore] public override string Description => "Queues a random clip from the Twitch channel named in Channel (one of its Top most viewed no longer than Max Length, as the widget is set) on the clip widget named in Widget, with sound (after the ones already waiting), and carries on straight away with {clipTitle}, {clipUrl} and {channel}. Once it has played (or been skipped), When Done runs with them too (not if it was taken out of the queue). A channel with no clips (that fit) runs No Clips instead, with {channel}. Turned off: nothing happens.";
     [JsonIgnore] public override string? Subgroup => "Clip";
 
 
@@ -105,7 +107,11 @@ public class PlayClipBlock : ContainerBlock
 
         // When Done gets this run's parameters as they are when the clip starts ({clipTitle}, ...)
         TriggerContext? end = null;
-        var (clip, name) = await Api(context).WidgetsApi.PlayClipAsync(widget, channel, () => { if (end != null) RunWhenDone(end); });
+        var ended = UiThread.Later<RunOutcome>(outcome =>
+        {
+            if (end != null && outcome is RunOutcome.Finished or RunOutcome.Skipped) RunWhenDone(end);
+        })!;
+        var (clip, name) = await Api(context).WidgetsApi.PlayClipAsync(widget, channel, null, "", null, ended);
         if (name == "" && clip == null) return; // the widget is off
 
         context.SetParameter("channel", name);

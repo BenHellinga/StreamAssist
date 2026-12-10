@@ -39,7 +39,7 @@
                             <Button Classes="Tab" Classes.Open="{Binding IsTestOpen}" Content="Test" HorizontalAlignment="Left"
                                     Command="{Binding TestTabPressedCommand}"/>
                             <Grid IsVisible="{Binding IsTestOpen}"
-                                  ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                                  ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
                                 <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label" Text="User" VerticalAlignment="Center"/>
                                 <TextBox Grid.Row="0" Grid.Column="1" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" HorizontalAlignment="Left" Text="{Binding TestUser}"/>
                                 <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label" Text="Message" VerticalAlignment="Center"/>
@@ -54,7 +54,9 @@
                                     <CheckBox IsChecked="{Binding TestIsVip}" Content="VIP"/>
                                     <CheckBox IsChecked="{Binding TestIsSubscriber}" Content="Sub"/>
                                 </StackPanel>
-                                <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                                <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label" Text="This stream" VerticalAlignment="Center"/>
+                                <CheckBox Grid.Row="3" Grid.Column="1" IsChecked="{Binding TestIsFirstMessage}" Content="First message"/>
+                                <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
                                     <Button Content="Send" Command="{Binding SendTestPressedCommand}"/>
                                     <TextBlock Classes="Description" Text="{Binding TestResult}" VerticalAlignment="Center"/>
                                 </StackPanel>

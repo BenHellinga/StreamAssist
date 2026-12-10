@@ -13,18 +13,19 @@ namespace StreamAssist.Components.Chatbot.UI;
 // the Chatbot and Events tabs: one page (the chat command tree, or alerts + redeems) and the shared editor in the bottom panel
 // clicking a bind box opens its binding in the editor (an unsaved draft if it has none, like a key)
 // the twitch logins are in the Connections tab
-public partial class ChatbotComponentViewModel : ViewModelBase
+public partial class ChatbotComponentViewModel : ViewModelBase, IShownPage
 {
     // private
 
 
 
     private readonly ChatbotComponentModel _model;
-    private readonly BindableEditorViewModel _editor; // lives in the bottom panel, which disposes it
+    private readonly BindableEditorViewModel _editor; // shown in the bottom panel, disposed with the tab (by the main window)
     private readonly Func<ChatbotComponentModel, ViewModelBase> _createPage;
     private readonly IConfigSet _configs; // the Chat tab's or the Events tab's
     private readonly ConfigBarViewModel _configBar;
-    private ChatTarget? _selected;
+    private ChatTarget? _selected; // what this tab has open (the shared selection, while it's shown)
+    private bool _isShown; // the tab is kept while another is shown
     private object? _shownConfig; // the config the page was made from (null: none, the page says to make one)
 
     [ObservableProperty] private ViewModelBase _page; // ChatCommandsViewModel or ChatEventsViewModel, made again when the config switches
@@ -75,6 +76,7 @@ public partial class ChatbotComponentViewModel : ViewModelBase
     public ChatbotComponentViewModel(ChatbotComponentModel model, BindableEditorViewModel editor, IConfigSet configs,
         Func<ChatbotComponentModel, ViewModelBase> createPage)
     {
+        _isShown = true;
         _model = model;
         _editor = editor;
         _configs = configs;
@@ -97,6 +99,34 @@ public partial class ChatbotComponentViewModel : ViewModelBase
         _model.Changed += OnModelChanged;
         _configs.ListChanged += OnConfigsChanged;
         ChatTargetSelection.Changed += OnSelectionChanged;
+    }
+
+
+
+    // shown and hidden (the tab is kept): the Chat and Events tabs share the bind box selection, so a hidden one stops
+    // following it and, shown again, puts back what it had open
+
+
+
+    public void OnHidden()
+    {
+        _isShown = false;
+        ChatTargetSelection.Changed -= OnSelectionChanged;
+    }
+
+
+
+    public void OnShown()
+    {
+        _isShown = true;
+        ChatTargetSelection.Changed += OnSelectionChanged;
+
+        var mine = _selected;
+        if (ChatTargetSelection.Selected == mine) return;
+        _selected?.BindableChanged -= OnSelectedBindableChanged;
+        _selected = null; // the selection below shows it again
+        ChatTargetSelection.Set(mine);
+        if (mine == null) _editor.ClearBindable();
     }
 
 
@@ -137,7 +167,7 @@ public partial class ChatbotComponentViewModel : ViewModelBase
             return;
         }
 
-        ChatTargetSelection.Set(null);
+        CloseSelected();
     }
 
 
@@ -148,7 +178,7 @@ public partial class ChatbotComponentViewModel : ViewModelBase
     {
         if (_configs.SelectedItem == _shownConfig) return;
 
-        ChatTargetSelection.Set(null);
+        CloseSelected();
         var old = Page;
         _shownConfig = _configs.SelectedItem;
         Page = CreatePage();
@@ -169,6 +199,23 @@ public partial class ChatbotComponentViewModel : ViewModelBase
 
 
     // helpers
+
+
+
+    // nothing open in the editor: through the shared selection while shown, only this tab's own while hidden (the tab
+    // shown has its own selection there)
+    private void CloseSelected()
+    {
+        if (_isShown)
+        {
+            ChatTargetSelection.Set(null);
+            return;
+        }
+
+        _selected?.BindableChanged -= OnSelectedBindableChanged;
+        _selected = null;
+        _editor.ClearBindable();
+    }
 
 
 

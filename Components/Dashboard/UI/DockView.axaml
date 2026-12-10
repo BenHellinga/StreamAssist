@@ -44,7 +44,10 @@
                     <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" Margin="{s:Gap PadAll}" HorizontalAlignment="Left">
 
                         <TextBox Classes="Commit" Text="{Binding NameInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
-                                 Height="{DynamicResource ControlHeight}" MinHeight="0" VerticalContentAlignment="Center"/>
+                                 Height="{DynamicResource ControlHeight}" MinHeight="0" VerticalContentAlignment="Center" IsVisible="{Binding !IsBuiltIn}"/>
+
+                        <!-- a built-in dock's name is fixed: plain text, as permanent things are -->
+                        <TextBlock Classes="Label" Text="{Binding Name}" VerticalAlignment="Center" IsVisible="{Binding IsBuiltIn}"/>
 
                         <Button Content="Clear" Command="{Binding ClearPressedCommand}"
                                 VerticalAlignment="Center" IsVisible="{Binding IsConsole}" IsEnabled="{Binding !IsDisabled}"/>

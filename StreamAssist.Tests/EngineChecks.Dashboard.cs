@@ -64,7 +64,7 @@ internal static partial class EngineChecks
         var cfg = dash.Config!;
         // the layout as text: a dock's name, or H(...) side by side / V(...) stacked
         string Shape(StreamAssist.Components.Dashboard.Model.DockLayoutNode? n) => n == null ? "-"
-            : n.IsDock ? cfg.Docks.First(d => d.Id == n.DockId).Name
+            : n.IsDock ? cfg.DockById(n.DockId!)!.Name
             : (n.Direction == StreamAssist.Components.Dashboard.Model.SplitDirection.Horizontal ? "H(" : "V(") + string.Join(",", n.Children.Select(Shape)) + ")";
         StreamAssist.Components.Dashboard.Model.DockModel D(string name) => cfg.FindDock(name)!;
         const StreamAssist.Components.Dashboard.Model.DockKind Console = StreamAssist.Components.Dashboard.Model.DockKind.Console;
@@ -155,6 +155,19 @@ internal static partial class EngineChecks
         RecordBlock.Log.Clear();
         btnDock.PressAllButtons();
         Check("button dock: press all runs every bound button, top to bottom", RecordBlock.Log.SequenceEqual(["lurk", "bruce"]));
+
+        // scripts find a binding by its label in the configs in use (here the dashboard's) to turn it on or off
+        var appApi = new StreamAssist.Components.CSharp.Api.ScriptApi(dockCtx).App;
+        static bool FailsByLabel(Action act) { try { act(); return false; } catch (StreamAssist.Scripting.StreamAssistException) { return true; } }
+        bruceBind.SetLabel("Bruce");
+        lurkBind.SetLabel("bruce");
+        Check("bindings by label: two with the same label (case ignored) is an error", FailsByLabel(() => appApi.SetBindingOn("BRUCE", StreamAssist.Scripting.Switch.Off)) && !bruceBind.IsDisabled);
+        lurkBind.SetLabel("Lurk");
+        appApi.SetBindingOn("bruce", StreamAssist.Scripting.Switch.Off);
+        Check("bindings by label: turned off", bruceBind.IsDisabled && !appApi.IsBindingOn("Bruce") && appApi.IsBindingOn("lurk"));
+        appApi.SetBindingOn("Bruce", StreamAssist.Scripting.Switch.Toggle);
+        Check("bindings by label: toggled back on", !bruceBind.IsDisabled && appApi.IsBindingOn("bruce"));
+        Check("bindings by label: no such label, or none given, is an error", FailsByLabel(() => appApi.IsBindingOn("Nobody")) && FailsByLabel(() => appApi.SetBindingOn(" ", StreamAssist.Scripting.Switch.On)));
         rows.Rows[0].Unbind();
         var m0 = Errors();
         Check("button dock: the empty row can't move (one error)", !rows.TryMoveRow(rows.Rows[^1], 0) && Order() == "Lurk,Hydrate,Reset Bruce,_" && Errors() == m0 + 1);
@@ -268,7 +281,7 @@ internal static partial class EngineChecks
         }
 
         // the timer blocks, on a timer dock named in their Dock slot
-        var timerDock = (cfg.TryAddDock(StreamAssist.Components.Dashboard.Model.DockKind.Timer) ? D("Timers") : null)!;
+        var timerDock = dash.TimersDock; // the built-in one, found by name like any other
         var startTimer = new StreamAssist.Components.Dashboard.Containers.StartTimerBlock();
         ((ValueSlot)startTimer.Slots[1]).SetText("Timers");
         ((ValueSlot)startTimer.Slots[2]).SetText("Hydrate");
@@ -281,23 +294,26 @@ internal static partial class EngineChecks
         ((ValueSlot)leftBlock.Slots[0]).SetText("timers");
         ((ValueSlot)leftBlock.Slots[1]).SetText("hydrate");
         Check("start timer: starts it on its dock, Timer Left gives the seconds left", timerDock.Timers.Find("Hydrate").Count() == 1 && leftBlock.EvaluateAsync(timerCtx).GetAwaiter().GetResult() == 90);
-        // no Dock: it runs in the background, on no dock, and still runs When Done when it ends
+        // no Dock: it goes on the built-in Timers dock, and still runs When Done when it ends
         var bgTimer = new StreamAssist.Components.Dashboard.Containers.StartTimerBlock();
         ((ValueSlot)bgTimer.Slots[2]).SetText("Background");
         ((ValueSlot)bgTimer.Slots[3]).SetText("0.01");
         ((BlockSlot)bgTimer.Slots[4]).TrySetBlock(new FormatRecordBlock { Template = "{user} ended" });
         bgTimer.SafeRunAsync(timerCtx).GetAwaiter().GetResult();
-        var bgStarted = dash.BackgroundTimers.Find("Background").Count() == 1 && !timerDock.Timers.Find("Background").Any();
+        var bgStarted = dash.TimersDock.Timers.Find("Background").Count() == 1;
         FormatRecordBlock.Log.Clear();
         Thread.Sleep(30);
         dash.FinishDueTimers();
-        Check("start timer: no Dock runs it in the background, When Done still runs", bgStarted && !dash.BackgroundTimers.Timers.Any() && FormatRecordBlock.Log.SequenceEqual(["Changed ended"]));
+        Check("start timer: no Dock puts it on the built-in Timers dock, When Done still runs", bgStarted && !dash.TimersDock.Timers.Find("Background").Any() && FormatRecordBlock.Log.SequenceEqual(["Changed ended"]));
         bgTimer.Dispose();
         var pauseTimer = new StreamAssist.Components.Dashboard.Actions.PauseTimerAction();
         ((ValueSlot)pauseTimer.Slots[1]).SetText("Timers");
         ((ValueSlot)pauseTimer.Slots[2]).SetText("Hydrate");
         pauseTimer.SafeRunAsync(timerCtx).GetAwaiter().GetResult();
         Check("pause timer: Toggle pauses it", timerDock.Timers.Find("Hydrate").Single().IsPaused);
+        var dashApi = new StreamAssist.Components.CSharp.Api.ScriptApi(timerCtx).Dashboard;
+        Check("get timer: a paused timer still has its time, and says it's paused", dashApi.GetTimer("timers", "HYDRATE") is { IsPaused: true, SecondsLeft: > 89 and <= 90, TotalSeconds: 90, Repeats: false, Name: "Hydrate" }
+            && dashApi.GetTimer("Timers", "Nothing") == null);
         var stopTimer = new StreamAssist.Components.Dashboard.Actions.StopTimerAction();
         ((ValueSlot)stopTimer.Slots[1]).SetText("Timers");
         ((ValueSlot)stopTimer.Slots[2]).SetText("Hydrate");
@@ -315,10 +331,58 @@ internal static partial class EngineChecks
         startTimer.SafeRunAsync(timerCtx).GetAwaiter().GetResult();
         startTimer.Dispose();
         Check("start timer: removing the block drops its timers", !timerDock.Timers.Find("Hydrate").Any());
-        timerDock.Timers.TryStart("left", TimeSpan.FromSeconds(5), StreamAssist.Components.Dashboard.Model.TimerRepeat.Restart, () => RecordBlock.Log.Add("ran"), null, out _);
+        cfg.TryAddDock("My Timers", StreamAssist.Components.Dashboard.Model.DockKind.Timer);
+        var ownTimers = D("My Timers");
+        ownTimers.Timers.TryStart("left", TimeSpan.FromSeconds(5), StreamAssist.Components.Dashboard.Model.TimerRepeat.Restart, () => RecordBlock.Log.Add("ran"), null, out _);
         RecordBlock.Log.Clear();
-        cfg.TryRemoveDock(timerDock);
-        Check("timer dock: removing it drops its timers without running their end", timerDock.Timers.Timers.Count == 0 && RecordBlock.Log.Count == 0);
+        cfg.TryRemoveDock(ownTimers);
+        Check("timer dock: removing it drops its timers without running their end", ownTimers.Timers.Timers.Count == 0 && RecordBlock.Log.Count == 0);
+
+        // built-in docks: the app's, shown once in a layout; taken off it they carry on; their names are fixed and taken
+        var builtInTimers = dash.TimersDock;
+        builtInTimers.Timers.TryStart("kept", TimeSpan.FromSeconds(5), StreamAssist.Components.Dashboard.Model.TimerRepeat.Restart, null, null, out _);
+        var placed = cfg.TryPlaceBuiltIn(builtInTimers) && cfg.IsPlaced(builtInTimers) && cfg.DockById(builtInTimers.Id) == builtInTimers;
+        var b0 = Errors();
+        var once = !cfg.TryPlaceBuiltIn(builtInTimers) && Errors() == b0 + 1;
+        cfg.TryRemoveDock(builtInTimers);
+        Check("built-in docks: shown once, removing one only takes it off the layout (its timers carry on)",
+            placed && once && !cfg.IsPlaced(builtInTimers) && builtInTimers.Timers.Find("kept").Any() && !builtInTimers.IsDisabled);
+        foreach (var kept in builtInTimers.Timers.Find("kept").ToList()) builtInTimers.Timers.Kill(kept);
+        var b1 = Errors();
+        Check("built-in docks: can't be renamed, no other dock can take their names, new ones are numbered", !cfg.TryRenameDock(dash.TtsDock, "Speech")
+            && dash.TtsDock.Name == "TTS" && !cfg.TryAddDock("tts", Console) && Errors() == b1 + 2 && LastError().Contains("built-in")
+            && cfg.NewDockName(StreamAssist.Components.Dashboard.Model.DockKind.Sound) != "Sounds" && cfg.NewDockName(StreamAssist.Components.Dashboard.Model.DockKind.Timer) != "Timers");
+        Check("built-in docks: found by name even with no config, TTS one at a time, Sounds all at once",
+            dash.TryFindDock("sounds", StreamAssist.Components.Dashboard.Model.DockKind.Sound, out var foundSounds, out _) && foundSounds == dash.SoundsDock
+            && dash.TtsDock.Sounds.WaitUntilDone && !dash.SoundsDock.Sounds.WaitUntilDone);
+        dash.SoundsDock.SetIsDisabled(true);
+        cfg.TryPlaceBuiltIn(dash.TtsDock);
+        var savedDash = System.Text.Json.JsonSerializer.Serialize(dash);
+        var loadedDash = System.Text.Json.JsonSerializer.Deserialize<DashboardComponentModel>(savedDash)!;
+        Check("built-in docks: saved with their settings, a config's layout keeps showing them", loadedDash.SoundsDock.IsDisabled && loadedDash.SoundsDock.Name == "Sounds"
+            && loadedDash.BuiltInDocks.Count == 4 && loadedDash.Config!.IsPlaced(loadedDash.TtsDock) && loadedDash.Config.DockById(loadedDash.TtsDock.Id) == loadedDash.TtsDock);
+        loadedDash.Dispose();
+        dash.SoundsDock.SetIsDisabled(false);
+        cfg.TryRemoveDock(dash.TtsDock);
+
+        // No Dock: opted into the background, where nothing shows or stops it; no dock can take the name
+        var noDockTimer = new StreamAssist.Components.Dashboard.Containers.StartTimerBlock();
+        ((ValueSlot)noDockTimer.Slots[1]).SetText("no dock");
+        ((ValueSlot)noDockTimer.Slots[2]).SetText("Quiet");
+        ((ValueSlot)noDockTimer.Slots[3]).SetText("60");
+        noDockTimer.SafeRunAsync(timerCtx).GetAwaiter().GetResult();
+        var inBackground = dash.BackgroundTimers.Find("Quiet").Count() == 1 && !dash.TimersDock.Timers.Find("Quiet").Any();
+        noDockTimer.Dispose();
+        var n0 = Errors();
+        Check("No Dock: a timer sent there runs in the background, sounds play with no queue, no dock can be named that",
+            inBackground && !dash.BackgroundTimers.Find("Quiet").Any()
+            && dash.TryFindSoundQueue("No Dock", dash.SoundsDock, out var noQueue, out _) && noQueue == null
+            && dash.TryFindSoundQueue("", dash.SoundsDock, out var defaultQueue, out _) && defaultQueue == dash.SoundsDock.Sounds
+            && !cfg.TryAddDock("No Dock", Console) && Errors() == n0 + 1
+            && !dash.TryFindDock("No Dock", StreamAssist.Components.Dashboard.Model.DockKind.Timer, out _, out var noDockError) && noDockError.Contains("isn't a dock"));
+        Check("App Console: the app console's own lines, can't be turned off, Dock Message can't write there",
+            dash.AppConsoleDock.Lines == StreamAssist.Components.OutputConsole.Model.AppLog.Lines && !dash.AppConsoleDock.CanDisable
+            && !dash.TryWriteToDock("app console", "hi", out var consoleError) && consoleError.Contains("app console"));
 
         // indicators: an indicator dock's rows, on / off / toggle by dock and row name (case ignored), unknown until set
         var indDock = (cfg.TryAddDock(StreamAssist.Components.Dashboard.Model.DockKind.Indicator) ? D("Indicators") : null)!;

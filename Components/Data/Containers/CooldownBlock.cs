@@ -17,7 +17,7 @@ public class CooldownBlock : ContainerBlock
 
 
     [JsonIgnore] public override string Name => "Cooldown";
-    [JsonIgnore] public override string Description => "Runs the blocks inside only if this Label hasn't gone through in the last Seconds, otherwise does nothing. The last time is kept in the cooldowns table, so blocks with the same Label share a cooldown, and {userLogin} in it gives every viewer their own.";
+    [JsonIgnore] public override string Description => "Runs the blocks inside only if this Label hasn't gone through in the last Seconds, otherwise does nothing. The last time is kept in the cooldowns table, so blocks with the same Label share a cooldown, and {user} in it gives every viewer their own.";
     [JsonIgnore] public override BlockGroup Group => BlockGroup.Control;
 
 

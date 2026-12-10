@@ -16,7 +16,7 @@ public class PlinkoDroppingCondition : ConditionBlock
 
 
     [JsonIgnore] public override string Name => "Plinko Dropping";
-    [JsonIgnore] public override string Description => "True while the plinko widget named in Widget has balls falling or waiting to drop in.";
+    [JsonIgnore] public override string Description => "True while the plinko widget named in Widget has a drop running (balls falling, or its result showing).";
     [JsonIgnore] public override string? Subgroup => "Plinko";
 
 
@@ -70,5 +70,5 @@ public class PlinkoDroppingCondition : ConditionBlock
 
 
     protected override async Task<bool> CheckAsync(TriggerContext context) =>
-        Api(context).Widgets.IsPlinkoDropping(await _widget.EvaluateAsync(context));
+        Api(context).Widgets.IsRunning(await _widget.EvaluateAsync(context));
 }

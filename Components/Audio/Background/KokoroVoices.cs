@@ -41,6 +41,13 @@ public static class KokoroVoices
         ['j'] = "Japanese", ['p'] = "Portuguese", ['z'] = "Chinese",
     };
 
+    // the language each accent's voices were made for
+    private static readonly Dictionary<char, string> Languages = new()
+    {
+        ['a'] = "English", ['b'] = "English", ['e'] = "Spanish", ['f'] = "French", ['h'] = "Hindi", ['i'] = "Italian",
+        ['j'] = "Japanese", ['p'] = "Portuguese", ['z'] = "Chinese",
+    };
+
 
 
     // private
@@ -62,6 +69,10 @@ public static class KokoroVoices
     // every voice's name, as the dropdown shows it (none while the model isn't there)
     public static IReadOnlyList<string> VoiceNames => IsInstalled ? AllVoiceNames : [];
     public static IReadOnlyList<string> AllVoiceNames => Speakers.Select(DisplayName).ToList();
+
+    // every voice's name with what it is (whether or not the model is there)
+    public static IReadOnlyList<(string Name, string Language, string Accent, bool IsFemale)> Details =>
+        Speakers.Select(s => (DisplayName(s), Languages.GetValueOrDefault(s[0], "?"), Accents.GetValueOrDefault(s[0], "?"), s[1] == 'f')).ToList();
 
 
 

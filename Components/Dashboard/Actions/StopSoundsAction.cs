@@ -14,7 +14,7 @@ public class StopSoundsAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Stop Sounds";
-    [JsonIgnore] public override string Description => "Stops sounds on the sound dock named in Dock: Playing skips the one playing (the next one starts), All stops it and every one waiting. Sounds played with no dock can't be stopped. Nothing happens if none are there.";
+    [JsonIgnore] public override string Description => "Stops sounds on the sound dock named in Dock: Playing skips the one playing (the next one starts), All stops it and every one waiting. Sounds sent with no dock are on the built-in Sounds dock, speech on TTS. Nothing happens if none are there.";
 
 
 

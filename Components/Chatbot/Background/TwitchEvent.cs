@@ -52,8 +52,26 @@ public sealed class TwitchEvent(string type, JsonElement data, DateTimeOffset ti
 
 
 
-    // the parameters every chat trigger gets, before anything the chat blocks add
-    public Dictionary<string, string> ChatParameters()
+    // the message without its twitch emotes (twitch splits a message into text, emote, mention and cheer fragments),
+    // spaces tidied: "hi Kappa there" -> "hi there". Other sites' emotes (7TV, BTTV, FFZ) are plain text to twitch, so
+    // they stay
+    private string TextWithoutEmotes()
+    {
+        if (!Data.TryGetProperty("message", out var message) || !message.TryGetProperty("fragments", out var fragments)
+            || fragments.ValueKind != JsonValueKind.Array)
+            return GetString("message", "text") ?? "";
+
+        var kept = fragments.EnumerateArray()
+            .Where(f => !(f.TryGetProperty("type", out var type) && type.GetString() == "emote"))
+            .Select(f => f.TryGetProperty("text", out var text) ? text.GetString() ?? "" : "");
+        return string.Join(" ", string.Concat(kept).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+
+
+    // the parameters every chat trigger gets, before anything the chat blocks add (twitch doesn't say whether it's
+    // a chatter's first message this stream, the app keeps track: ChatHistoryModel.TryAddChatter)
+    public Dictionary<string, string> ChatParameters(bool isFirstMessage)
     {
         var badges = Data.TryGetProperty("badges", out var list) && list.ValueKind == JsonValueKind.Array
             ? list.EnumerateArray().Select(b => b.TryGetProperty("set_id", out var id) ? id.GetString() ?? "" : "").Where(b => b != "").ToList()
@@ -65,7 +83,10 @@ public sealed class TwitchEvent(string type, JsonElement data, DateTimeOffset ti
             ["userLogin"] = GetString("chatter_user_login") ?? "",
             ["userId"] = GetString("chatter_user_id") ?? "",
             ["message"] = GetString("message", "text") ?? "",
+            ["messageText"] = TextWithoutEmotes(),
             ["messageId"] = GetString("message_id") ?? "",
+            // a message sent with a redeem that asks for text has the reward's id, other messages have none
+            ["rewardId"] = GetString("channel_points_custom_reward_id") ?? "",
             ["channel"] = GetString("broadcaster_user_name") ?? "",
             ["channelLogin"] = GetString("broadcaster_user_login") ?? "",
             ["channelId"] = GetString("broadcaster_user_id") ?? "",
@@ -81,6 +102,7 @@ public sealed class TwitchEvent(string type, JsonElement data, DateTimeOffset ti
             ["isModerator"] = badges.Contains("moderator") ? "true" : "false",
             ["isVip"] = badges.Contains("vip") ? "true" : "false",
             ["isSubscriber"] = badges.Contains("subscriber") || badges.Contains("founder") ? "true" : "false",
+            ["isFirstMessage"] = isFirstMessage ? "true" : "false",
         };
     }
 }

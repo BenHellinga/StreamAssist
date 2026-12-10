@@ -22,6 +22,7 @@ public sealed class ScriptApi(TriggerContext context) : IScriptApi
     private TwitchScriptApi? _twitch;
     private ObsScriptApi? _obs;
     private SpotifyScriptApi? _spotify;
+    private DiscordScriptApi? _discord;
     private VoicemeeterScriptApi? _voicemeeter;
     private SoundScriptApi? _sound;
     private DataScriptApi? _data;
@@ -37,6 +38,7 @@ public sealed class ScriptApi(TriggerContext context) : IScriptApi
     public ITwitch Twitch => _twitch ??= new(context);
     public IObs Obs => _obs ??= new(context);
     public ISpotify Spotify => _spotify ??= new(context);
+    public IDiscord Discord => _discord ??= new(context);
     public IVoicemeeter Voicemeeter => _voicemeeter ??= new(context);
     public ISound Sound => _sound ??= OperatingSystem.IsWindows() ? new(context) : throw new PlatformNotSupportedException("sound needs windows");
     public IData Data => _data ??= new(context);
@@ -51,6 +53,7 @@ public sealed class ScriptApi(TriggerContext context) : IScriptApi
     public TwitchScriptApi TwitchApi => (TwitchScriptApi)Twitch;
     public ObsScriptApi ObsApi => (ObsScriptApi)Obs;
     public SpotifyScriptApi SpotifyApi => (SpotifyScriptApi)Spotify;
+    public DiscordScriptApi DiscordApi => (DiscordScriptApi)Discord;
     public VoicemeeterScriptApi VoicemeeterApi => (VoicemeeterScriptApi)Voicemeeter;
     public SoundScriptApi SoundApi => (SoundScriptApi)Sound;
     public DataScriptApi DataApi => (DataScriptApi)Data;
@@ -133,8 +136,8 @@ public abstract class ScriptApiPart(TriggerContext context)
 
 
 
-// the run a script is given: its parameters, cancellation, API and waits
-public sealed class ScriptRun(TriggerContext context) : IScriptRun
+// the run a script is given: its parameters, cancellation, API, waits, and where its Print goes (its Output)
+public sealed class ScriptRun(TriggerContext context, Action<string> print) : IScriptRun
 {
     private readonly ScriptParameters _parameters = new(context);
     private readonly ScriptApi _api = new(context);
@@ -144,23 +147,18 @@ public sealed class ScriptRun(TriggerContext context) : IScriptRun
     public IScriptApi Api => _api;
 
     public Task WaitAsync(TimeSpan time) => Task.Delay(time < TimeSpan.Zero ? TimeSpan.Zero : time, context.CancellationToken);
+
+    public void Print(string text) => print(text);
 }
 
 
 
-// a run's parameters for a script: reading a missing one is an error (Get gives a fallback), setting one is for the rest
-// of the run (as Set Parameter), and blocks the script runs see it
+// a run's parameters for a script, read-only (a script keeps its own values in local variables): reading a missing one
+// is an error, Get gives a fallback
 public sealed class ScriptParameters(TriggerContext context) : IParameters
 {
-    public string this[string name]
-    {
-        get => context.Parameters.TryGetValue(name, out var value) ? value : throw new StreamAssistException($"no parameter '{name}'");
-        set
-        {
-            if (!TriggerContext.IsValidName(name)) throw new StreamAssistException($"'{name}' isn't a valid name, use letters, digits, _");
-            context.SetParameter(name, value ?? "");
-        }
-    }
+    public string this[string name] =>
+        context.Parameters.TryGetValue(name, out var value) ? value : throw new StreamAssistException($"no parameter '{name}'");
 
     public string Get(string name, string fallback = "") => context.Parameters.TryGetValue(name, out var value) ? value : fallback;
 

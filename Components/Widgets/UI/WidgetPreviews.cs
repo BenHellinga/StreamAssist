@@ -310,7 +310,7 @@ public sealed class PlinkoPreview : Control
 
 
 // an Image Party's preview: its canvas (a thin outline) fitted in at the left, each item where it is: an image as it is
-// (a gif's first frame), a video (or a file it can't show) as a box with its name
+// (a gif's first frame), a file it can't show as a box with its name
 public sealed class PartyPreview : Control
 {
     public static readonly StyledProperty<PartyPreviewFrame?> FrameProperty = AvaloniaProperty.Register<PartyPreview, PartyPreviewFrame?>(nameof(Frame));

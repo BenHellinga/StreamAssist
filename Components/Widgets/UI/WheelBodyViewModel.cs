@@ -17,8 +17,8 @@ namespace StreamAssist.Components.Widgets.UI;
 
 
 // a Wheel box's settings (spin and winner times, sounds and their volumes, the output device), its options (a row each,
-// the empty last row adds one) and its preview: the wheel as it rests, turning while it spins, then the winner shown
-// for its winner time. Typed values apply when their box is left, a refused one is put back
+// the empty last row adds one), its queue of spins and its preview: the wheel as it rests, turning while a spin runs,
+// then its winner shown. Typed values apply when their box is left, a refused one is put back
 public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
 {
     // private
@@ -26,8 +26,7 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
 
 
     private readonly WheelWidget _wheel;
-    private readonly DispatcherTimer _redraw; // only while it spins or shows a winner
-    private DateTime _winnerUntil;
+    private readonly DispatcherTimer _redraw; // only while a spin runs
 
     [ObservableProperty] private string _spinSecondsInput;
     [ObservableProperty] private string _showSecondsInput;
@@ -47,6 +46,7 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
 
 
     public OptionListViewModel Options { get; }
+    public WidgetQueueViewModel Queue { get; }
     public IReadOnlyList<string> OutputDevices { get; }
 
 
@@ -59,8 +59,8 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
     {
         _wheel = wheel;
         _redraw = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
-        _winnerUntil = DateTime.MinValue;
         Options = new(_wheel.OptionList, "New option…");
+        Queue = new(wheel, "Spinning", _ => AddToQueue());
         OutputDevices = [AudioHelper.DefaultDevice, .. AudioHelper.GetDeviceNames()];
 
         _spinSecondsInput = "";
@@ -76,9 +76,9 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
 
         _redraw.Tick += OnRedraw;
         _wheel.SettingsChanged += OnWheelSettingsChanged;
-        _wheel.SpinStarted += OnWheelSpinChanged;
-        _wheel.SpinFinished += OnWheelSpinFinished;
-        if (_wheel.IsSpinning) _redraw.Start();
+        _wheel.QueueChanged += OnWheelQueueChanged;
+        _wheel.SpinFinished += ShowPreview;
+        if (_wheel.IsRunning) _redraw.Start();
     }
 
 
@@ -107,6 +107,15 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
 
 
 
+    // Add to Queue: a spin with what the box has now (a box still being typed in counts)
+    private void AddToQueue()
+    {
+        Commit();
+        if (_wheel.TryQueueSpin(null, "Manual", out var error) == null && error != "") AppLog.WriteError($"can't spin, {error}");
+    }
+
+
+
     [RelayCommand] private Task OnBrowseTickPressed() => BrowseAsync("Tick Sound", _wheel.SetTickSound);
     [RelayCommand] private Task OnBrowseWinPressed() => BrowseAsync("Win Sound", _wheel.SetWinSound);
 
@@ -124,29 +133,17 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
 
 
 
-    private void OnWheelSpinChanged()
+    // a spin started or ended: turning while one runs
+    private void OnWheelQueueChanged()
     {
-        _winnerUntil = DateTime.MinValue;
-        _redraw.Start();
+        if (_wheel.IsRunning) _redraw.Start();
+        else _redraw.Stop();
         ShowPreview();
     }
 
 
 
-    private void OnWheelSpinFinished()
-    {
-        _winnerUntil = DateTime.UtcNow.AddSeconds(_wheel.ShowSeconds);
-        _redraw.Start();
-        ShowPreview();
-    }
-
-
-
-    private void OnRedraw(object? sender, EventArgs e)
-    {
-        ShowPreview();
-        if (!_wheel.IsSpinning && DateTime.UtcNow >= _winnerUntil) _redraw.Stop();
-    }
+    private void OnRedraw(object? sender, EventArgs e) => ShowPreview();
 
 
 
@@ -167,21 +164,20 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
 
 
 
-    // the preview: mid-spin where the spin is now, then the winner while it shows, otherwise the options as they rest
+    // the preview: mid-spin where the spin is now, then its winner while it shows, otherwise the options as they rest
     private void ShowPreview()
     {
-        if (_wheel.Spin is { } spin)
+        if (_wheel.Spinning is { Motion: { } spin } run)
         {
             PreviewSlices = spin.Slices;
-            PreviewRotation = spin.RotationAt(DateTime.UtcNow - spin.StartedAt);
-            PreviewHighlight = -1;
+            PreviewRotation = run.Landed ? _wheel.Rotation : spin.RotationAt(run.Elapsed);
+            PreviewHighlight = run.Landed ? spin.WinnerIndex : -1;
             return;
         }
 
-        var slices = WheelWidget.Slices(_wheel.FilledOptions);
-        PreviewSlices = slices;
+        PreviewSlices = WheelWidget.Slices(_wheel.FilledOptions);
         PreviewRotation = _wheel.Rotation;
-        PreviewHighlight = DateTime.UtcNow < _winnerUntil ? slices.FindIndex(s => s.Text == _wheel.LastWinner) : -1;
+        PreviewHighlight = -1;
     }
 
 
@@ -213,8 +209,9 @@ public sealed partial class WheelBodyViewModel : ViewModelBase, ICommitOnLeave
         _redraw.Stop();
         _redraw.Tick -= OnRedraw;
         _wheel.SettingsChanged -= OnWheelSettingsChanged;
-        _wheel.SpinStarted -= OnWheelSpinChanged;
-        _wheel.SpinFinished -= OnWheelSpinFinished;
+        _wheel.QueueChanged -= OnWheelQueueChanged;
+        _wheel.SpinFinished -= ShowPreview;
         Options.Dispose();
+        Queue.Dispose();
     }
 }

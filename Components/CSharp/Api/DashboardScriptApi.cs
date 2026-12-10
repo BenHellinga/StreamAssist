@@ -80,7 +80,10 @@ public sealed class DashboardScriptApi(TriggerContext context) : ScriptApiPart(c
 
     private static void StartTimerHere(string? dock, string name, double seconds, TimerIfRunning ifRunning, bool repeat, Action? onEnd, object? owner)
     {
-        var timers = string.IsNullOrWhiteSpace(dock) ? Dashboard.BackgroundTimers : Dock(dock, DockKind.Timer).Timers;
+        // no dock: the built-in Timers; No Dock: in the background, where nothing shows or stops it
+        var timers = string.IsNullOrWhiteSpace(dock) ? Dashboard.TimersDock.Timers
+            : DockModel.IsNoDock(dock) ? Dashboard.BackgroundTimers
+            : Dock(dock, DockKind.Timer).Timers;
         if (double.IsNaN(seconds) || seconds > 1e9) throw Error($"can't time {seconds} seconds");
 
         var mode = ifRunning switch
@@ -121,6 +124,17 @@ public sealed class DashboardScriptApi(TriggerContext context) : ScriptApiPart(c
         var timers = Dock(dock, DockKind.Timer).Timers;
         var now = timers.Now;
         return timers.Find(name).Select(t => t.LeftAt(now)).DefaultIfEmpty(TimeSpan.Zero).Min().TotalSeconds;
+    });
+
+
+
+    public TimerInfo? GetTimer(string dock, string name) => UiThread.Run<TimerInfo?>(() =>
+    {
+        var timers = Dock(dock, DockKind.Timer).Timers;
+        var now = timers.Now;
+        var soonest = timers.Find(name).MinBy(t => t.LeftAt(now));
+        return soonest == null ? null
+            : new TimerInfo(soonest.Name, soonest.LeftAt(now).TotalSeconds, soonest.Total.TotalSeconds, soonest.IsPaused, soonest.Repeats);
     });
 
 

@@ -15,7 +15,7 @@ public class SetModeratorAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Set Moderator";
-    [JsonIgnore] public override string Description => "Makes a user a moderator of your channel, or removes it. User is their login name, {userLogin} is whoever triggered this. Done as the streamer. Twitch actions wait their turn, one per second.";
+    [JsonIgnore] public override string Description => "Makes a user a moderator of your channel, or removes it. User is their name, {user} is whoever triggered this. Done as the streamer. Twitch actions wait their turn, one per second.";
     [JsonIgnore] public override string? Subgroup => "Moderation";
 
 
@@ -69,7 +69,7 @@ public class SetModeratorAction : ActionBlock
         _change = new("Do", GetChangeMenuItems, "Add");
         _user = new("User");
         _slots = [_change, _user];
-        _user.SetText("{userLogin}");
+        _user.SetText("{user}");
 
         TrackSlots();
     }

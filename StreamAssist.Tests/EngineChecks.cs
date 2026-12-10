@@ -72,6 +72,7 @@ internal static partial class EngineChecks
         SetParameter();
         Obs();
         Spotify();
+        Discord();
         VoicemeeterAndTwitchInfo();
         ParseParameterSpacing();
         CSharpScripts();
@@ -109,8 +110,10 @@ internal static partial class EngineChecks
         WidgetModels();
         PlinkoModels();
         ClipModels();
+        AlertModels();
         await ImagePartyModels();
         await WidgetBlockChecks();
+        await WidgetApiChecks();
         await WidgetServerChecks();
         await Scripts();
 

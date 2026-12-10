@@ -8,7 +8,7 @@ namespace StreamAssist.Components.Widgets.Model;
 
 // what a widget is (the widget list's cards, in this order), saved by name
 [JsonConverter(typeof(JsonStringEnumConverter<WidgetKind>))]
-public enum WidgetKind { MicBounce, Wheel, Plinko, Clip, ImageParty }
+public enum WidgetKind { MicBounce, Wheel, Plinko, Alert, Clip, ImageParty }
 
 
 
@@ -16,12 +16,14 @@ public enum WidgetKind { MicBounce, Wheel, Plinko, Clip, ImageParty }
 // (http://127.0.0.1:<port>/widget/<name>, served by the WidgetManager), with its own settings. Its name is what blocks
 // and its address use (unique in its config). Turned off, it doesn't run (its page shows nothing, no sound, no spins,
 // no listening), but its settings can still be changed, from its box or by blocks. Hidden, it still runs (spins, sounds,
-// its preview), its page just draws nothing, so it can be tested off stream.
+// its preview), its page just draws nothing, so it can be tested off stream. Wheels, plinko, alerts and clips are
+// QueueWidgets: what they're asked to do waits its turn
 // Saved with its kind first ("kind": "Wheel"), so it loads as the right one
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(MicBounceWidget), "MicBounce")]
 [JsonDerivedType(typeof(WheelWidget), "Wheel")]
 [JsonDerivedType(typeof(PlinkoWidget), "Plinko")]
+[JsonDerivedType(typeof(AlertWidget), "Alert")]
 [JsonDerivedType(typeof(ClipWidget), "Clip")]
 [JsonDerivedType(typeof(ImagePartyWidget), "ImageParty")]
 public abstract class WidgetModel : IDisposable
@@ -126,6 +128,7 @@ public abstract class WidgetModel : IDisposable
         {
             WidgetKind.Wheel => new WheelWidget(),
             WidgetKind.Plinko => new PlinkoWidget(),
+            WidgetKind.Alert => new AlertWidget(),
             WidgetKind.Clip => new ClipWidget(),
             WidgetKind.ImageParty => new ImagePartyWidget(),
             _ => new MicBounceWidget(),
@@ -187,6 +190,7 @@ public abstract class WidgetModel : IDisposable
         if (isDisabled == _isDisabled) return;
 
         _isDisabled = isDisabled;
+        OnDisabledChanged(isDisabled);
         IsDisabledChanged?.Invoke(isDisabled);
         SettingsChanged?.Invoke();
         Changed?.Invoke();
@@ -219,6 +223,11 @@ public abstract class WidgetModel : IDisposable
 
 
     // protected
+
+
+
+    // turned on or off (a queue ends what it had)
+    protected virtual void OnDisabledChanged(bool isDisabled) { }
 
 
 

@@ -1,0 +1,108 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Widgets.UI.AlertBodyView"
+             x:DataType="ui:AlertBodyViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Widgets.UI"
+        xmlns:s="using:StreamAssist.Styles">
+
+    <!-- an Alert's Queue heading, its alerts' settings under Parameters (a label and a box per row, a file's Browse… right
+         after its box; the text box takes several lines), a divider, its queue; then a divider and its preview. Laid out
+         like the other widgets: the vertical divider runs the body's full height, both sides pad ContentPadding -->
+
+    <Grid ColumnDefinitions="Auto,Auto,*">
+
+        <!-- the left column: its settings and Queue heading padded, a divider edge to edge, then its queue padded -->
+        <StackPanel Grid.Column="0" VerticalAlignment="Top">
+            <StackPanel Spacing="{DynamicResource MediumVerticalGap}" Margin="{s:Gap PadAll}">
+                <ContentControl Content="{Binding Queue}"/>
+
+                <!-- Parameters: the run settings every Add to Queue (and a script's run) starts from; a script's changes are saved here -->
+                <StackPanel Spacing="{DynamicResource MediumVerticalGap}" IsVisible="{Binding Queue.IsParametersOpen}">
+                    <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                          RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Image / Video:" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBox Classes="Commit" Text="{Binding FileInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PlaceholderText="Empty: text only"/>
+                            <Button Content="Browse…" Command="{Binding BrowseFilePressedCommand}" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- several lines: Enter starts a new one, leaving the box applies it -->
+                        <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Text:" VerticalAlignment="Top"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding TextInput}" HorizontalAlignment="Left"
+                                 AcceptsReturn="True" TextWrapping="Wrap" PlaceholderText="Empty: no text"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <!-- played instead of the video's own sound -->
+                        <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Sound:" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <TextBox Classes="Commit" Text="{Binding SoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                     PlaceholderText="Empty: the video's own"/>
+                            <Button Content="Browse…" Command="{Binding BrowseSoundPressedCommand}" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Time (s):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="3" Grid.Column="1" Classes="Commit" Text="{Binding SecondsInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <!-- as long as its video instead (fading out as it ends) -->
+                        <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="Video Length:" VerticalAlignment="Center"/>
+                        <CheckBox Grid.Row="4" Grid.Column="1" Content="Instead of the time" IsChecked="{Binding StretchToVideo}"
+                                  HorizontalAlignment="Left" VerticalAlignment="Center"/>
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Classes="Label Colon" Text="Fade In (s):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="5" Grid.Column="1" Classes="Commit" Text="{Binding FadeInInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" Classes="Label Colon" Text="Fade Out (s):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="6" Grid.Column="1" Classes="Commit" Text="{Binding FadeOutInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <!-- the picture's width, % of the OBS source's -->
+                        <TextBlock Grid.Row="7" Grid.Column="0" Classes="Label Colon" Text="Picture Width (%):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="7" Grid.Column="1" Classes="Commit" Text="{Binding MediaWidthInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="8" Grid.Column="0" Classes="Label Colon" Text="Font Size (px):" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="8" Grid.Column="1" Classes="Commit" Text="{Binding FontSizeInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="9" Grid.Column="0" Classes="Label Colon" Text="Text Colour:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="9" Grid.Column="1" Classes="Commit" Text="{Binding TextColorInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="#FFFFFF"/>
+
+                        <TextBlock Grid.Row="10" Grid.Column="0" Classes="Label Colon" Text="Volume:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="10" Grid.Column="1" Classes="Commit" Text="{Binding VolumeInput}" HorizontalAlignment="Left"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBlock Grid.Row="11" Grid.Column="0" Classes="Label Colon" Text="Output Device:" VerticalAlignment="Center"/>
+                        <ComboBox Grid.Row="11" Grid.Column="1" HorizontalAlignment="Left"
+                                  ItemsSource="{Binding OutputDevices}" SelectedItem="{Binding SelectedOutputDevice}"/>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+
+            <Border Classes="Divider"/>
+
+            <ContentControl Content="{Binding Queue.List}" Margin="{s:Gap PadAll}"/>
+        </StackPanel>
+
+        <Border Grid.Column="1" Classes="VerticalDivider"/>
+
+        <!-- the preview: the picture (a video by its name), the text under it, centred, faded as on stream -->
+        <StackPanel Grid.Column="2" Margin="{s:Gap PadAll}" Spacing="{DynamicResource SmallVerticalGap}" Opacity="{Binding PreviewOpacity}"
+                    MinWidth="{DynamicResource WidgetPreviewMinWidth}" MinHeight="{DynamicResource WidgetPreviewMinHeight}"
+                    HorizontalAlignment="Left" VerticalAlignment="Top">
+            <Image Source="{Binding PreviewImage}" Stretch="Uniform" MaxWidth="{DynamicResource WidgetPreviewMinWidth}"
+                   IsVisible="{Binding PreviewImage, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+            <TextBlock Classes="Label" Text="{Binding PreviewMediaName}" HorizontalAlignment="Center"
+                       IsVisible="{Binding PreviewMediaName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+            <TextBlock Classes="Label" Text="{Binding PreviewText}" Foreground="{Binding PreviewTextBrush}" TextWrapping="Wrap"
+                       TextAlignment="Center" MaxWidth="{DynamicResource WidgetPreviewMinWidth}"/>
+        </StackPanel>
+
+    </Grid>
+
+</UserControl>

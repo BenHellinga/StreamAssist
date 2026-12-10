@@ -16,7 +16,7 @@ namespace StreamAssist.Components.Widgets.UI;
 
 // a Plinko box's settings (the board: rows, gravity, bounciness, whether balls collide; dropping: the tempo, max balls,
 // how a drop's result is made (Most / Sum) and how long it shows; sounds, their volumes and the output device), its buckets (a row each, the empty last row adds
-// one, drag a handle to reorder) and its preview: the board, with its balls as they fall. Typed values apply when their
+// one, drag a handle to reorder), its queue of drops and its preview: the board, with its balls as they fall. Typed values apply when their
 // box is left, a refused one is put back
 public sealed partial class PlinkoBodyViewModel : ViewModelBase, ICommitOnLeave
 {
@@ -32,6 +32,7 @@ public sealed partial class PlinkoBodyViewModel : ViewModelBase, ICommitOnLeave
     [ObservableProperty] private bool _ballsCollide;
     [ObservableProperty] private string _dropTempoInput;
     [ObservableProperty] private string _maxBallsInput; // empty: no limit
+    [ObservableProperty] private string _ballsInput; // how many Add to Queue drops (the box's own, kept for another)
     [ObservableProperty] private string _resultsSecondsInput;
     [ObservableProperty] private string _pinSoundInput;
     [ObservableProperty] private string _winSoundInput;
@@ -48,6 +49,7 @@ public sealed partial class PlinkoBodyViewModel : ViewModelBase, ICommitOnLeave
 
 
     public OptionListViewModel Buckets { get; }
+    public WidgetQueueViewModel Queue { get; }
     public IReadOnlyList<string> OutputDevices { get; }
     public IReadOnlyList<string> Modes { get; } = Enum.GetNames<PlinkoMode>();
 
@@ -61,6 +63,7 @@ public sealed partial class PlinkoBodyViewModel : ViewModelBase, ICommitOnLeave
     {
         _plinko = plinko;
         Buckets = new(_plinko.BucketList, "New bucket…");
+        Queue = new(plinko, "Dropping", _ => AddToQueue());
         OutputDevices = [AudioHelper.DefaultDevice, .. AudioHelper.GetDeviceNames()];
 
         _rowsInput = "";
@@ -68,6 +71,7 @@ public sealed partial class PlinkoBodyViewModel : ViewModelBase, ICommitOnLeave
         _bouncinessInput = "";
         _dropTempoInput = "";
         _maxBallsInput = "";
+        _ballsInput = "1";
         _resultsSecondsInput = "";
         _pinSoundInput = "";
         _winSoundInput = "";
@@ -122,6 +126,20 @@ public sealed partial class PlinkoBodyViewModel : ViewModelBase, ICommitOnLeave
     partial void OnSelectedOutputDeviceChanged(string? value)
     {
         if (value != null) _plinko.SetOutputDevice(value);
+    }
+
+
+
+    // Add to Queue: that many balls with what the box has now (a box still being typed in counts)
+    private void AddToQueue()
+    {
+        Commit();
+        if (!int.TryParse(BallsInput.Trim(), out var count))
+        {
+            AppLog.WriteError($"can't drop, '{BallsInput.Trim()}' isn't a whole number of balls");
+            return;
+        }
+        if (_plinko.TryQueueDrop(count, null, "Manual", out var error) == null && error != "") AppLog.WriteError($"can't drop, {error}");
     }
 
 
@@ -200,6 +218,7 @@ public sealed partial class PlinkoBodyViewModel : ViewModelBase, ICommitOnLeave
     {
         _plinko.SettingsChanged -= OnPlinkoSettingsChanged;
         _plinko.LiveChanged -= OnPlinkoLiveChanged;
+        Queue.Dispose();
         Buckets.Dispose();
     }
 }

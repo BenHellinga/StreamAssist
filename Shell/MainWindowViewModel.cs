@@ -20,6 +20,8 @@ using StreamAssist.Components.Chatbot.Model;
 using StreamAssist.Components.Chatbot.UI;
 using StreamAssist.Components.OBS.Background;
 using StreamAssist.Components.OBS.Model;
+using StreamAssist.Components.Discord.Background;
+using StreamAssist.Components.Discord.Model;
 using StreamAssist.Components.Spotify.Background;
 using StreamAssist.Components.Data.Background;
 using StreamAssist.Components.Data.Model;
@@ -55,6 +57,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private AudioComponentModel _audioComponentModel;
     private ObsComponentModel _obsComponentModel;
     private SpotifyComponentModel _spotifyComponentModel;
+    private DiscordComponentModel _discordComponentModel;
     private DataModel _dataModel;
     private DashboardComponentModel _dashboardComponentModel;
     private ThemeComponentModel _themeComponentModel;
@@ -75,6 +78,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private ObsManager _obsManager;
     private SpotifySaveManager _spotifySaveManager;
     private SpotifyManager _spotifyManager;
+    private DiscordSaveManager _discordSaveManager;
+    private DiscordManager _discordManager;
     private DataStore _dataStore;
     private DashboardSaveManager _dashboardSaveManager;
     private TimerManager _timerManager;
@@ -86,6 +91,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly ScriptManager _scriptManager;
 
     // main view models
+    private readonly OutputConsoleViewModel _outputConsoleViewModel;
     private PanelViewModel _outputConsolePanelViewModel;
     private PanelViewModel _bottomPanelViewModel;
     private PanelViewModel _sidePanelViewModel;
@@ -95,6 +101,13 @@ public partial class MainWindowViewModel : ViewModelBase
     private Dictionary<string, string> _tabFiles; // tab → the file it shows, the tab is replaced by a notice while it can't be read
     [ObservableProperty] private ViewModelTabItem _selectedTab;
     [ObservableProperty] private ViewModelBase _activeContent;
+
+    // every tab opened so far, kept (with its side and bottom panel pages, and their views) so switching back is instant:
+    // building a tab's controls is what made switching slow. A tab is made again only when the file it shows breaks
+    // or is mended
+    private readonly Dictionary<ViewModelTabItem, TabPages> _openedTabs = [];
+    private sealed record TabPages(ViewModelBase Main, ViewModelBase? Side, ViewModelBase? Bottom);
+    public KeptPages MainPages { get; } = new();
 
     // public getter properties
     public WindowLayoutModel WindowLayout => _windowLayoutModel;
@@ -162,6 +175,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _audioComponentModel = AudioSaveManager.Load();
         _obsComponentModel = ObsSaveManager.Load();
         _spotifyComponentModel = SpotifySaveManager.Load();
+        _discordComponentModel = DiscordSaveManager.Load();
         _dashboardComponentModel = DashboardSaveManager.Load();
         _widgetsComponentModel = WidgetsSaveManager.Load();
         _scriptsComponentModel = ScriptsSaveManager.Load();
@@ -201,10 +215,13 @@ public partial class MainWindowViewModel : ViewModelBase
 
         _widgetsSaveManager = new(_widgetsComponentModel);
         _scriptsSaveManager = new(_scriptsComponentModel);
-        _widgetManager = new(_widgetsComponentModel, _inputComponentManager.GetMicrophoneManager(), _themeComponentModel); // starts the widget server if start on startup is ticked
+        _widgetManager = new(_widgetsComponentModel, _inputComponentManager.GetMicrophoneManager(), _themeComponentModel, _obsManager); // starts the widget server if start on startup is ticked
 
         _spotifySaveManager = new(_spotifyComponentModel);
         _spotifyManager = new(_spotifyComponentModel); // connects if connect on startup is ticked
+
+        _discordSaveManager = new(_discordComponentModel);
+        _discordManager = new(_discordComponentModel); // connects if connect on startup is ticked
 
         // global context
 
@@ -219,6 +236,8 @@ public partial class MainWindowViewModel : ViewModelBase
         GlobalContext.ObsManager = _obsManager;
         GlobalContext.SpotifyComponentModel = _spotifyComponentModel;
         GlobalContext.SpotifyManager = _spotifyManager;
+        GlobalContext.DiscordComponentModel = _discordComponentModel;
+        GlobalContext.DiscordManager = _discordManager;
         GlobalContext.DashboardComponentModel = _dashboardComponentModel;
         GlobalContext.ThemeComponentModel = _themeComponentModel;
         GlobalContext.WidgetsComponentModel = _widgetsComponentModel;
@@ -229,12 +248,13 @@ public partial class MainWindowViewModel : ViewModelBase
         _appStartedManager = new(_chatbotComponentModel, () =>
             _chatbotManager.StreamerConnection == ConnectionStatus.Connecting || _chatbotManager.BotConnection == ConnectionStatus.Connecting
             || _voicemeeterManager.Status == ConnectionStatus.Connecting || _obsManager.Status == ConnectionStatus.Connecting
-            || _spotifyManager.Status == ConnectionStatus.Connecting);
+            || _spotifyManager.Status == ConnectionStatus.Connecting || _discordManager.Status == ConnectionStatus.Connecting);
 
         // view models
 
         _outputConsolePanelViewModel = new(_windowLayoutModel, WindowLayoutModel.OutputConsolePanel);
-        _outputConsolePanelViewModel.TransferContent(new OutputConsoleViewModel());
+        _outputConsoleViewModel = new OutputConsoleViewModel();
+        _outputConsolePanelViewModel.TransferContent(_outputConsoleViewModel);
         _sidePanelViewModel = new(_windowLayoutModel, WindowLayoutModel.SidePanel);
         _bottomPanelViewModel = new(_windowLayoutModel, WindowLayoutModel.BottomPanel);
 
@@ -257,13 +277,13 @@ public partial class MainWindowViewModel : ViewModelBase
             new("Widgets", () => Guarded("Widgets", () => WidgetsComponentViewModel.ActivateTab(_widgetsComponentModel, _inputComponentModel.ListModel, _windowLayoutModel, _sidePanelViewModel, _bottomPanelViewModel))),
             new("Scripts", () => Guarded("Scripts", () => ScriptsComponentViewModel.ActivateTab(_scriptsComponentModel, _windowLayoutModel, _sidePanelViewModel, _bottomPanelViewModel))),
             new("Data", () => DataComponentViewModel.ActivateTab(_dataModel, _sidePanelViewModel, _bottomPanelViewModel)),
-            new("Connections", () => Guarded("Connections", () => ConnectionsComponentViewModel.ActivateTab(_chatbotComponentModel, _chatbotManager, _audioComponentModel, _voicemeeterManager, _obsComponentModel, _obsManager, _spotifyComponentModel, _spotifyManager, _widgetsComponentModel, _widgetManager, _sidePanelViewModel, _bottomPanelViewModel))),
+            new("Connections", () => Guarded("Connections", () => ConnectionsComponentViewModel.ActivateTab(_chatbotComponentModel, _chatbotManager, _audioComponentModel, _voicemeeterManager, _obsComponentModel, _obsManager, _spotifyComponentModel, _spotifyManager, _discordComponentModel, _discordManager, _widgetsComponentModel, _widgetManager, _sidePanelViewModel, _bottomPanelViewModel))),
             new("Themes", () => ThemeComponentViewModel.ActivateTab(_themeComponentModel, _sidePanelViewModel, _bottomPanelViewModel)),
         ];
 
         // reopen the last selected tab (set through the field so the content is only created once)
         _selectedTab = _tabs.FirstOrDefault(t => t.Label == _windowLayoutModel.SelectedTab) ?? _tabs[0];
-        _activeContent = _selectedTab.CreateTabViewModel();
+        _activeContent = ShowTab(_selectedTab);
         _selectedTab.IsSelected = true;
 
         _windowLayoutModel.SelectedTabChanged += OnLayoutSelectedTabChanged;
@@ -285,11 +305,26 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         foreach (var tab in _tabs) tab.IsSelected = tab == value;
 
-        ViewModelBase oldContent = ActiveContent;
-        ActiveContent = value.CreateTabViewModel();
-        oldContent?.Dispose();
+        (ActiveContent as IShownPage)?.OnHidden();
+        ActiveContent = ShowTab(value);
 
         _windowLayoutModel.SetSelectedTab(value.Label);
+    }
+
+
+
+    // at startup (the window, once it's open): every tab is made and laid out once, so even the first switch to one is
+    // as quick as switching back (a page that's only made but hidden isn't laid out). layOut is the window's layout
+    // pass, done while each is the one shown; it all happens in one go, so only the selected tab is ever drawn
+    public void PrepareEveryTab(System.Action layOut)
+    {
+        var selected = SelectedTab;
+        foreach (var tab in _tabs.Where(t => t != selected).Append(selected))
+        {
+            (ActiveContent as IShownPage)?.OnHidden();
+            ActiveContent = ShowTab(tab);
+            if (tab != selected) layOut();
+        }
     }
 
 
@@ -303,19 +338,56 @@ public partial class MainWindowViewModel : ViewModelBase
 
 
 
-    // a file became unreadable or was backed up: the open tab showing it switches between the notice and its content
+    // a file became unreadable or was backed up: each opened tab showing it switches between the notice and its
+    // content (made again when it's next shown)
     private void OnFileBrokenChanged(string file) => Dispatcher.UIThread.Post(() =>
     {
-        if (!_tabFiles.TryGetValue(SelectedTab.Label, out var shown) || shown != file) return;
+        foreach (var tab in _openedTabs.Keys.Where(t => _tabFiles.TryGetValue(t.Label, out var shown) && shown == file).ToList())
+            CloseTab(tab);
 
-        var oldContent = ActiveContent;
-        ActiveContent = SelectedTab.CreateTabViewModel();
-        oldContent.Dispose();
+        if (!_openedTabs.ContainsKey(SelectedTab)) ActiveContent = ShowTab(SelectedTab);
     });
 
 
 
     // helpers
+
+
+
+    // shows a tab: made the first time (its activator fills the side and bottom panels), shown again after that
+    private ViewModelBase ShowTab(ViewModelTabItem tab)
+    {
+        if (_openedTabs.TryGetValue(tab, out var pages))
+        {
+            _sidePanelViewModel.TransferContent(pages.Side);
+            _bottomPanelViewModel.TransferContent(pages.Bottom);
+            (pages.Main as IShownPage)?.OnShown();
+        }
+        else
+        {
+            var main = tab.CreateTabViewModel();
+            pages = new(main, _sidePanelViewModel.Content, _bottomPanelViewModel.Content);
+            _openedTabs[tab] = pages;
+        }
+
+        MainPages.Show(pages.Main);
+        return pages.Main;
+    }
+
+
+
+    // a tab's pages go (disposed, their views dropped)
+    private void CloseTab(ViewModelTabItem tab)
+    {
+        if (!_openedTabs.Remove(tab, out var pages)) return;
+
+        MainPages.Forget(pages.Main);
+        _sidePanelViewModel.Forget(pages.Side);
+        _bottomPanelViewModel.Forget(pages.Bottom);
+        pages.Main.Dispose();
+        pages.Side?.Dispose();
+        pages.Bottom?.Dispose();
+    }
 
 
 
@@ -336,7 +408,8 @@ public partial class MainWindowViewModel : ViewModelBase
         _windowLayoutModel.SelectedTabChanged -= OnLayoutSelectedTabChanged;
         JsonFileStore.BrokenChanged -= OnFileBrokenChanged;
 
-        ActiveContent.Dispose();
+        foreach (var tab in _openedTabs.Keys.ToList()) CloseTab(tab);
+        _outputConsoleViewModel.Dispose();
 
         _bottomPanelViewModel.Dispose();
         _sidePanelViewModel.Dispose();
@@ -350,6 +423,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
         _spotifyManager.Dispose();
         _spotifySaveManager.Dispose();
+
+        _discordManager.Dispose();
+        _discordSaveManager.Dispose();
 
         _dataStore.Dispose();
 

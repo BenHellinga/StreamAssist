@@ -7,7 +7,9 @@
              xmlns:ui="using:StreamAssist.Components.Dashboard.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- Docks heading | a card per kind of dock (a DockCardView through the ViewLocator), dragged onto the dashboard -->
+    <!-- Built-in heading | a card per built-in dock (BuiltInDockCardView), then Docks heading | a card per kind of dock
+         (DockCardView), both through the ViewLocator, dragged onto the dashboard. The sections are SmallVerticalGap
+         apart, like the block list's -->
 
     <DockPanel>
 
@@ -18,7 +20,24 @@
         <ScrollViewer Classes="Gapped">
             <StackPanel Spacing="{DynamicResource SmallVerticalGap}" Margin="{s:Gap ScrollInset}" IsVisible="{Binding HasConfig}">
 
-                <!-- one heading like the block list's: the title, then the arrow (a small button) that collapses / expands -->
+            <StackPanel Spacing="{DynamicResource SmallVerticalGap}">
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBlock Classes="Label" Text="{Binding BuiltInSection.HeadingText}" VerticalAlignment="Center"/>
+                    <Button Classes="Square Small" Content="{Binding BuiltInSection.Arrow}" Command="{Binding BuiltInSection.HeadingPressedCommand}"
+                            VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <ItemsControl ItemsSource="{Binding BuiltInSection.Cards}" IsVisible="{Binding BuiltInSection.ShowCards}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </StackPanel>
+
+            <StackPanel Spacing="{DynamicResource SmallVerticalGap}">
+                <!-- a heading like the block list's: the title, then the arrow (a small button) that collapses / expands -->
                 <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
                     <TextBlock Classes="Label" Text="{Binding Section.HeadingText}" VerticalAlignment="Center"/>
                     <Button Classes="Square Small" Content="{Binding Section.Arrow}" Command="{Binding Section.HeadingPressedCommand}"
@@ -32,6 +51,7 @@
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </ItemsControl>
+            </StackPanel>
 
             </StackPanel>
         </ScrollViewer>

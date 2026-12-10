@@ -43,6 +43,8 @@ public partial class DockViewModel : ViewModelBase, IEditButtons, ICommitOnLeave
     public IndicatorDockViewModel? Indicators => _body as IndicatorDockViewModel; // the header's toggle all
     public bool IsConsole => _dock.Kind == DockKind.Console;
     public bool IsBlank => _dock.Kind == DockKind.Blank; // a grey box with no header, a copied dock is pasted into it
+    public bool IsBuiltIn => _dock.IsBuiltIn; // its name is plain text (it can't be renamed)
+    public string Name => _dock.Name;
     public bool CanCollapse => false; // the collapse button is hidden
     public bool IsCollapsed => false;
     public bool CanCopy => !IsBlank;
@@ -87,7 +89,7 @@ public partial class DockViewModel : ViewModelBase, IEditButtons, ICommitOnLeave
 
 
 
-    public static bool CanAcceptDrop(object payload) => payload is DockDragPayload or NewDockPayload;
+    public static bool CanAcceptDrop(object payload) => payload is DockDragPayload or NewDockPayload or BuiltInDockPayload;
 
 
 
@@ -95,6 +97,7 @@ public partial class DockViewModel : ViewModelBase, IEditButtons, ICommitOnLeave
     {
         if (payload is DockDragPayload dragged) _config.TryMoveDock(dragged.Dock, _dock, edge);
         else if (payload is NewDockPayload card) _config.TryAddDock(card.Kind, _dock, edge);
+        else if (payload is BuiltInDockPayload builtIn) _config.TryPlaceBuiltIn(builtIn.Dock, _dock, edge);
     }
 
 

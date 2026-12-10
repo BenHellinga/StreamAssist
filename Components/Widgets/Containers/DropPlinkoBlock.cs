@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.Widgets.Model;
+using StreamAssist.Core.Utilities;
+using StreamAssist.Scripting;
 
 namespace StreamAssist.Components.Widgets.Containers;
 
@@ -15,7 +17,7 @@ public class DropPlinkoBlock : ContainerBlock
 
 
     [JsonIgnore] public override string Name => "Drop Plinko";
-    [JsonIgnore] public override string Description => "Drops Balls balls into the plinko widget named in Widget and carries on straight away (they drop in one at a time). As each ball lands, When Each Lands runs with this run's parameters as they were at the start, plus {bucket} and {ball} (its number in this drop). Once they all have, the result shows in front of the board for its Result Time; once it's gone, When Done runs with {result} (the bucket most landed in, or the sum, as the widget's Result is set) and {results} (every bucket, in the order they landed). The last drop not finished yet (its When Done not run), or turned off: nothing happens.";
+    [JsonIgnore] public override string Description => "Queues a drop of Balls balls on the plinko widget named in Widget (after the drops already waiting) and carries on straight away (they drop in one at a time once its turn comes). As each ball lands, When Each Lands runs with this run's parameters as they were at the start, plus {bucket} and {ball} (its number in this drop). Once they all have, the result shows in front of the board for its Result Time; once it's gone, When Done runs with {result} (the bucket most landed in, or the sum, as the widget's Result is set) and {results} (every bucket, in the order they landed). Skipped or taken out of the queue, When Done doesn't run. Turned off: nothing happens.";
     [JsonIgnore] public override string? Subgroup => "Plinko";
 
 
@@ -103,7 +105,12 @@ public class DropPlinkoBlock : ContainerBlock
 
         // the callbacks get this run's parameters as they are now
         var start = new TriggerContext(TriggerPhase.Once, context.CancellationToken, context.Parameters);
-        Api(context).WidgetsApi.DropPlinko(widget, balls, (bucket, ball) => RunWhenEachLands(start, bucket, ball), (results, result) => RunWhenDone(start, results, result));
+        var lands = UiThread.Later<string, int>((bucket, ball) => RunWhenEachLands(start, bucket, ball));
+        var ended = UiThread.Later<RunOutcome, (IReadOnlyList<string> Buckets, string Result)>((outcome, result) =>
+        {
+            if (outcome == RunOutcome.Finished) RunWhenDone(start, result.Buckets, result.Result);
+        })!;
+        Api(context).WidgetsApi.DropPlinko(widget, balls, null, "Block", null, lands, ended);
     }
 
 

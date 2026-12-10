@@ -16,7 +16,7 @@ public class WheelSpinningCondition : ConditionBlock
 
 
     [JsonIgnore] public override string Name => "Wheel Spinning";
-    [JsonIgnore] public override string Description => "True while the wheel widget named in Widget is spinning.";
+    [JsonIgnore] public override string Description => "True while the wheel widget named in Widget has a spin running (turning, or showing its winner).";
     [JsonIgnore] public override string? Subgroup => "Wheel";
 
 
@@ -70,5 +70,5 @@ public class WheelSpinningCondition : ConditionBlock
 
 
     protected override async Task<bool> CheckAsync(TriggerContext context) =>
-        Api(context).Widgets.IsWheelSpinning(await _widget.EvaluateAsync(context));
+        Api(context).Widgets.IsRunning(await _widget.EvaluateAsync(context));
 }

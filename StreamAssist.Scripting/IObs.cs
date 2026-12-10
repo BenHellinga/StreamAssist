@@ -52,6 +52,13 @@ public interface IObs
     /// <summary>Moves, resizes, rotates or crops a source (Width and Height change its scale).</summary>
     Task SetTransformAsync(string source, ObsTransform setting, double value, string? scene = null);
 
+    /// <summary>
+    /// Moves a source so one of its points lands on x, y in OBS's canvas pixels (0, 0 is the top left), keeping its size.
+    /// E.g. BottomRight at 1920, 1080 puts its bottom-right corner in the canvas's bottom-right corner. Its Positional
+    /// Alignment in OBS doesn't matter (SetTransformAsync's PositionX / Y is OBS's own Position, which does).
+    /// </summary>
+    Task MoveAsync(string source, double x, double y, ObsAnchor point = ObsAnchor.Center, string? scene = null);
+
     /// <summary>Resizes a source to this many pixels while one of its points stays still (e.g. BottomRight).</summary>
     Task ResizeAsync(string source, double width, double height, ObsAnchor keepFixed = ObsAnchor.TopLeft, string? scene = null);
 
@@ -94,6 +101,15 @@ public interface IObs
     /// <summary>Saves the replay buffer's last moments to a file (the replay buffer has to be running).</summary>
     Task SaveReplayAsync();
 
+    /// <summary>The profile in use (OBS's Profile menu; each profile keeps its own stream key, e.g. one per Twitch account).</summary>
+    Task<string> GetProfileAsync();
+
+    /// <summary>Every profile, as OBS's Profile menu lists them.</summary>
+    Task<IReadOnlyList<string>> GetProfilesAsync();
+
+    /// <summary>Switches to a profile (any case). Not while streaming or recording; already on it: nothing happens.</summary>
+    Task SetProfileAsync(string profile);
+
     /// <summary>Any setting of a source, like its Properties window (e.g. "text", "url", "file"): text, a number, true/false, or the raw json of anything else.</summary>
     Task<object> GetSourceSettingAsync(string source, string setting);
 
@@ -111,7 +127,7 @@ public enum ObsTransform { PositionX, PositionY, Width, Height, ScaleX, ScaleY, 
 
 
 
-/// <summary>The point of a source that stays still while it's resized.</summary>
+/// <summary>A point of a source: the one that stays still while it's resized, or the one that's placed when it's moved.</summary>
 public enum ObsAnchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight }
 
 

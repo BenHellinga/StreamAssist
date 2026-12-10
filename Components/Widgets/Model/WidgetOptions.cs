@@ -243,6 +243,36 @@ public sealed class WidgetOptionList : IDisposable
 
 
 
+    // every option swapped for these (a script's spin or drop setting them all at once; checked first with Check). A
+    // colour left empty takes the palette's in turn, the same text again is left out
+    public void Replace(IReadOnlyList<WidgetOptionData> options)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var kept = options.Where(o => seen.Add(o.Text.Trim())).ToList();
+        LoadData(kept.Select((o, i) => new WidgetOptionData
+        {
+            Text = o.Text.Trim(), Weight = o.Weight, Color = o.Color.Trim() == "" ? Palette[i % Palette.Count] : o.Color,
+        }).ToList());
+        PrepareEmptyRow();
+    }
+
+
+
+    // what's wrong with options given all at once ("" if nothing): no text, a bad weight or a bad colour
+    public static string Check(IReadOnlyList<WidgetOptionData> options, string noun)
+    {
+        foreach (var option in options)
+        {
+            var text = option.Text.Trim();
+            if (text == "") return $"a {noun} has no text";
+            if (!(option.Weight is > 0 and <= MaxWeight)) return $"{noun} '{text}' weight {option.Weight} isn't above 0 and up to {MaxWeight}";
+            if (option.Color.Trim() != "" && ParseColor(option.Color) == null) return $"{noun} '{text}' colour '{option.Color}' isn't a colour like #FF8800";
+        }
+        return "";
+    }
+
+
+
     // saving
 
 

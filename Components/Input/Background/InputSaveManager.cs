@@ -39,40 +39,7 @@ public class InputSaveManager : IDisposable
 
 
 
-    private void OnSlotMoved(InputSlotModel _, int __, int ___) => Save();
-
-
-
-    private void OnSlotSettingChanged(bool _) => Save();
-    private void OnMicSettingsChanged() => Save();
-
-
-
-    private void OnSlotAdded(InputSlotModel slot, int _)
-    {
-        SubscribeToSlotModel(slot);
-        Save();
-    }
-
-
-
-    private void OnSlotRemoved(InputSlotModel slot)
-    {
-        UnsubscribeFromSlotModel(slot);
-        Save();
-    }
-
-
-
-    private void OnSelectedDeviceChanged(InputDeviceModel? _, InputDeviceModel? __) => Save();
-
-
-
-    private void OnLayoutChanged(string _) => Save();
-
-
-
-    // a config's keys or bindings changed, or another config was picked, added or deleted
+    // anything in a config (its boxes, their settings, keys and bindings), another config picked, added or deleted
     private void OnConfigsChanged() => Save();
 
 
@@ -103,51 +70,11 @@ public class InputSaveManager : IDisposable
 
 
 
-    private void SubscribeToListModel(InputListModel list)
-    {
-        list.SlotCreated += OnSlotAdded;
-        list.SlotDeleted += OnSlotRemoved;
-        list.SlotMoved += OnSlotMoved;
-        list.Changed += OnConfigsChanged;
-
-        foreach (var slot in list.Slots)
-            SubscribeToSlotModel(slot);
-    }
+    private void SubscribeToListModel(InputListModel list) => list.Changed += OnConfigsChanged;
 
 
 
-    private void UnsubscribeFromListModel(InputListModel list)
-    {
-        list.SlotCreated -= OnSlotAdded;
-        list.SlotDeleted -= OnSlotRemoved;
-        list.SlotMoved -= OnSlotMoved;
-        list.Changed -= OnConfigsChanged;
-
-        foreach (var slot in list.Slots)
-            UnsubscribeFromSlotModel(slot);
-    }
-
-
-
-    private void SubscribeToSlotModel(InputSlotModel slot)
-    {
-        slot.SelectedDeviceChanged += OnSelectedDeviceChanged;
-        slot.LayoutChanged += OnLayoutChanged;
-        slot.IsDisabledChanged += OnSlotSettingChanged;
-        slot.IsCollapsedChanged += OnSlotSettingChanged;
-        slot.MicSettingsChanged += OnMicSettingsChanged;
-    }
-
-
-
-    private void UnsubscribeFromSlotModel(InputSlotModel slot)
-    {
-        slot.SelectedDeviceChanged -= OnSelectedDeviceChanged;
-        slot.LayoutChanged -= OnLayoutChanged;
-        slot.IsDisabledChanged -= OnSlotSettingChanged;
-        slot.IsCollapsedChanged -= OnSlotSettingChanged;
-        slot.MicSettingsChanged -= OnMicSettingsChanged;
-    }
+    private void UnsubscribeFromListModel(InputListModel list) => list.Changed -= OnConfigsChanged;
 
 
 

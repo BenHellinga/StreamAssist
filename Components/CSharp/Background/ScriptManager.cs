@@ -4,13 +4,16 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Microsoft.CodeAnalysis.CSharp;
 using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.CSharp.Api;
 using StreamAssist.Components.OutputConsole.Model;
+using StreamAssist.Core.Utilities;
 using StreamAssist.Scripting;
 using StreamAssist.Scripting.Runtime;
 
@@ -26,10 +29,12 @@ public sealed record ScriptStatus(ScriptState State, string Message, DateTime At
 
 
 // the C# scripts: each binding in C# mode has a file Config/Scripts/<id>.cs (Shared/*.cs is compiled into every one of
-// them, for helpers). Made once at startup: writes the project file VS Code reads for IntelliSense, compiles every
-// script in the background, and again a moment after one is saved (a Shared file recompiles them all), runs them for
-// their bindings, and opens them in VS Code. A script that doesn't compile can't run (each try is logged); the last one
-// that compiled is never run instead, so what runs is always what's in the file
+// them, for helpers, and Generated/<id>.cs into its own: its typed parameters, P). Made once at startup: writes the
+// project file VS Code reads for IntelliSense, compiles every script in the background, and again a moment after one
+// is saved (a Shared file recompiles them all), runs them for their bindings, and opens them in VS Code. A script that
+// doesn't compile can't run (each try is logged); the last one that compiled is never run instead, so what runs is
+// always what's in the file. Each script has an Output this session (the bottom panel): its compiles, its Print lines
+// and its errors
 public sealed class ScriptManager : IBindableScripts, IDisposable
 {
     // constants
@@ -38,7 +43,13 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
     public const string ProjectFileName = "Scripts.csproj";
     private static readonly TimeSpan SaveSettle = TimeSpan.FromMilliseconds(300); // editors write a file in steps
-    private const int MaxCompileLogLines = 200;
+    private const int MaxOutputLines = 200;
+    private const int MaxPendingOutput = 2000; // a script printing in a tight loop can't queue more than this before the UI shows them
+
+    // the script whose code runs here (it flows into what the run starts and the callbacks it sets up), so its failures
+    // reach its Output too
+    private static readonly AsyncLocal<RunOutput?> CurrentOutput = new();
+    private sealed record RunOutput(ScriptManager Manager, string Id, string Title);
 
 
 
@@ -51,7 +62,9 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
     private readonly Dictionary<string, Task<CompiledScript?>> _compiles = new(StringComparer.OrdinalIgnoreCase); // the latest compile of each id
     private readonly ConcurrentDictionary<string, ScriptStatus> _statuses = new(StringComparer.OrdinalIgnoreCase); // set on the UI thread, read by runs
     private readonly ConcurrentDictionary<string, string> _titles = new(StringComparer.OrdinalIgnoreCase); // id -> its header line's text
-    private readonly Dictionary<string, List<string>> _compileLogs = new(StringComparer.OrdinalIgnoreCase); // UI thread only, this session's
+    private readonly Dictionary<string, List<string>> _outputs = new(StringComparer.OrdinalIgnoreCase); // UI thread only, this session's
+    private readonly ConcurrentQueue<(string Id, string Line)> _pendingOutput = new(); // printed by runs, shown together on the UI thread
+    private int _isOutputPosted; // 1 while a flush of _pendingOutput is queued on the UI thread
     private FileSystemWatcher? _watcher;
 
 
@@ -63,6 +76,7 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
     public string Folder => _folder;
     public string SharedFolder => Path.Combine(_folder, "Shared");
     public string RemovedFolder => Path.Combine(_folder, "Removed");
+    public string GeneratedFolder => Path.Combine(_folder, "Generated");
 
 
 
@@ -71,7 +85,7 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
 
     public event Action<string>? StatusChanged; // a script's status changed (its id), always on the UI thread
-    public event Action<string>? CompileLogChanged; // a script's compile output changed (its id), always on the UI thread
+    public event Action<string>? OutputChanged; // a script's Output changed (its id), always on the UI thread
 
 
 
@@ -104,16 +118,28 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
 
 
-    // what each compile of a script said this session, oldest first, like the console's lines: "[14:02:11] compiled",
-    // "[14:02:30] error - line 12: ; expected" (one line per error). UI thread only
-    public IReadOnlyList<string> CompileLog(string id) => _compileLogs.TryGetValue(id, out var lines) ? lines : [];
+    // what a script's compiles, Prints and failures said this session, oldest first, like the console's lines:
+    // "[14:02:11] compiled", "[14:02:30] error - line 12: ; expected" (one line per error), "[14:03:01] cost is 5".
+    // UI thread only
+    public IReadOnlyList<string> Output(string id) => _outputs.TryGetValue(id, out var lines) ? lines : [];
 
 
 
-    public void ClearCompileLog(string id)
+    public void ClearOutput(string id)
     {
-        if (!_compileLogs.Remove(id)) return;
-        CompileLogChanged?.Invoke(id);
+        if (!_outputs.Remove(id)) return;
+        OutputChanged?.Invoke(id);
+    }
+
+
+
+    // a script's Print, from any thread: queued, and shown with whatever else was printed since (a script printing in
+    // a loop doesn't make the UI redraw for every line). A text with several lines indents the ones after the first
+    public void Print(string id, string text)
+    {
+        if (_pendingOutput.Count >= MaxPendingOutput) return;
+        _pendingOutput.Enqueue((id, text.Replace("\r\n", "\n").Replace("\n", "\n           ")));
+        if (Interlocked.Exchange(ref _isOutputPosted, 1) == 0) UiThread.Post(FlushOutput);
     }
 
 
@@ -185,6 +211,10 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
         try
         {
             File.WriteAllText(PathOf(toId), File.ReadAllText(from).Replace(NamespaceOf(fromId), NamespaceOf(toId)));
+
+            // its parameters are the same (rewritten anyway when the copy is shown in the bottom panel)
+            if (File.Exists(GeneratedPathOf(fromId)))
+                File.WriteAllText(GeneratedPathOf(toId), File.ReadAllText(GeneratedPathOf(fromId)).Replace(NamespaceOf(fromId), NamespaceOf(toId)));
         }
         catch (Exception ex)
         {
@@ -232,7 +262,7 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
                 Post(() =>
                 {
                     SetStatus(id, new(ScriptState.Missing, "no script file", DateTime.Now));
-                    AddToCompileLog(id, ["error - no script file"]);
+                    WriteOutput(id, ["error - no script file"]);
                 });
                 return null;
             }
@@ -246,12 +276,12 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
                 {
                     AppLog.WriteError($"{title}: doesn't compile ({error.Message})");
                     SetStatus(id, new(ScriptState.Error, error.Message, DateTime.Now));
-                    AddToCompileLog(id, error.All.Select(e => $"error - {e}"));
+                    WriteOutput(id, error.All.Select(e => $"error - {e}"));
                 }
                 else
                 {
                     SetStatus(id, new(ScriptState.Ready, "", DateTime.Now));
-                    AddToCompileLog(id, ["compiled"]);
+                    WriteOutput(id, ["compiled"]);
                 }
             });
             return script;
@@ -265,8 +295,8 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
     // runs a binding's script on the caller's thread (a run's background thread): RunAsync, or OnReleasedAsync when a
     // held key or button is let go, kept in check by its limits (ScriptGuard). Its errors are logged with its title
-    // (once, a StreamAssistException the app already logged isn't logged again); a Stop or cancellation ends it
-    // quietly, a limit with why. Never throws, except the run's own cancellation
+    // (once, a StreamAssistException the app already logged isn't logged again) and written in its Output; a Stop or
+    // cancellation ends it quietly, a limit with why. Never throws, except the run's own cancellation
     public async Task RunAsync(string scriptId, TriggerContext context, ScriptLimits limits)
     {
         var compiled = await GetCompiledAsync(scriptId);
@@ -274,9 +304,13 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
         if (compiled == null)
         {
             var status = GetStatus(scriptId);
-            AppLog.WriteError(status?.State == ScriptState.Missing ? $"{title}: no script file ({scriptId}.cs)" : $"{title}: doesn't compile, fix it first ({status?.Message})");
+            var reason = status?.State == ScriptState.Missing ? $"no script file ({scriptId}.cs)" : $"doesn't compile, fix it first ({status?.Message})";
+            AppLog.WriteError($"{title}: {reason}");
+            Print(scriptId, $"error - {reason}");
             return;
         }
+
+        CurrentOutput.Value = new(this, scriptId, title);
 
         // the run limit cancels the run like its binding being removed would, but says why
         using var runLimit = limits.RunSeconds is { } seconds ? new CancellationTokenSource(TimeSpan.FromSeconds(seconds)) : null;
@@ -291,7 +325,7 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
         try
         {
             var script = (StreamAssistScript)Activator.CreateInstance(compiled.ScriptType)!;
-            script.AttachRun(new ScriptRun(run));
+            script.AttachRun(new ScriptRun(run, text => Print(scriptId, text)));
 
             if (context.Phase == TriggerPhase.Stop) await script.OnReleasedAsync();
             else await script.RunAsync();
@@ -302,7 +336,9 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
         }
         catch (OperationCanceledException) when (runLimit?.IsCancellationRequested == true)
         {
-            AppLog.WriteError($"{title}: stopped after {ScriptGuard.Seconds(TimeSpan.FromSeconds(limits.RunSeconds!.Value))} (run limit)");
+            var reason = $"stopped after {ScriptGuard.Seconds(TimeSpan.FromSeconds(limits.RunSeconds!.Value))} (run limit)";
+            AppLog.WriteError($"{title}: {reason}");
+            Print(scriptId, $"error - {reason}");
         }
         catch (Exception ex)
         {
@@ -316,22 +352,39 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
 
 
-    // a run's failure, logged once: a Stop, a block's error (it logged it) or one the app already logged stays quiet
+    // a run's failure, logged once: a Stop, a block's error (it logged it) or one the app already logged stays quiet in
+    // the console. A script's failures (its own, a callback's: title is then what it was for) go in its Output too, a
+    // logged one as well (e.g. a twitch request that failed), so the Output tells the whole story
     public static void LogFailure(string title, Exception ex, string filePath)
     {
         var inner = ex is System.Reflection.TargetInvocationException { InnerException: { } wrapped } ? wrapped : ex;
+        string reason;
         switch (inner)
         {
             case ScriptStoppedException or StopRunException or BlockFailedException:
+                return;
             case StreamAssistException { IsLogged: true }:
+                ToOutput(title, inner.Message);
                 return;
             case ScriptLimitException:
-                AppLog.WriteError($"{title}: stopped, {inner.Message}{ScriptCompiler.LineOf(inner, filePath)}");
-                return;
+                reason = $"stopped, {inner.Message}{ScriptCompiler.LineOf(inner, filePath)}";
+                break;
             default:
-                AppLog.WriteError($"{title}: {inner.Message}{ScriptCompiler.LineOf(inner, filePath)}");
-                return;
+                reason = $"{inner.Message}{ScriptCompiler.LineOf(inner, filePath)}";
+                break;
         }
+
+        AppLog.WriteError($"{title}: {reason}");
+        ToOutput(title, reason);
+    }
+
+
+
+    // into the Output of the script whose code this is (none for blocks), without its own title
+    private static void ToOutput(string title, string reason)
+    {
+        if (CurrentOutput.Value is not { } output) return;
+        output.Manager.Print(output.Id, title == output.Title ? $"error - {reason}" : $"error - {title}: {reason}");
     }
 
 
@@ -395,6 +448,94 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
                 AppLog.WriteWarning($"can't move unused script {id} to Removed ({ex.Message})");
             }
         }
+
+        // a removed script's parameters are written again if it's ever brought back
+        if (!Directory.Exists(GeneratedFolder)) return;
+        foreach (var file in Directory.GetFiles(GeneratedFolder, "*.cs"))
+        {
+            if (used.Contains(Path.GetFileNameWithoutExtension(file))) continue;
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception)
+            {
+                // only a leftover, it does no harm
+            }
+        }
+    }
+
+
+
+    // writes a script's typed parameters (Generated/<id>.cs, its P) from its binding's Parameters list, when the
+    // binding is shown in the bottom panel or its list changed; recompiles it when they're different
+    public void WriteParameters(string id, IReadOnlyList<ParameterInfo> parameters)
+    {
+        var path = GeneratedPathOf(id);
+        var text = ParametersFile(id, parameters);
+        try
+        {
+            if (File.Exists(path) && File.ReadAllText(path) == text) return;
+            Directory.CreateDirectory(GeneratedFolder);
+            File.WriteAllText(path, text);
+        }
+        catch (Exception ex)
+        {
+            AppLog.WriteWarning($"can't write script parameters, P won't be up to date ({ex.Message})");
+            return;
+        }
+
+        Compile(id);
+    }
+
+
+
+    // a script's typed parameters: P.user, P.cost, ... each read as its kind from the run's Parameters (a part of the
+    // script's own class, so the script has to be partial)
+    public static string ParametersFile(string id, IReadOnlyList<ParameterInfo> parameters)
+    {
+        const string reader = "global::StreamAssist.Scripting.Runtime.ParameterReader";
+        var properties = new StringBuilder();
+        foreach (var parameter in parameters.DistinctBy(p => p.Name))
+        {
+            var name = SyntaxFacts.GetKeywordKind(parameter.Name) != SyntaxKind.None ? "@" + parameter.Name : parameter.Name;
+            if (!SyntaxFacts.IsValidIdentifier(parameter.Name) || parameter.Name == "RunParameters") continue;
+
+            var (type, read) = parameter.Kind switch
+            {
+                ValueKind.Int => ("int", "Int"),
+                ValueKind.Double => ("double", "Double"),
+                ValueKind.Bool => ("bool", "Bool"),
+                ValueKind.Char => ("char", "Char"),
+                _ => ("string", "Text"),
+            };
+            var about = System.Security.SecurityElement.Escape(parameter.Description);
+            properties.Append($"""
+
+                        /// <summary>{about}</summary>
+                        public {type} {name} => {reader}.{read}(parameters, "{parameter.Name}");
+
+                """);
+        }
+
+        return $$"""
+            // written by the app from the binding's Parameters list (in the bottom panel), changes here are overwritten
+            namespace {{NamespaceOf(id)}};
+
+            partial class Script
+            {
+                /// <summary>
+                /// What triggered this run, each as its kind (e.g. <c>P.user</c>, <c>P.cost</c>): the same values as
+                /// <c>Parameters</c>, read-only. Text that's missing is ""; a number that's missing or isn't one is an error.
+                /// </summary>
+                private RunParameters P => new(Parameters);
+
+                /// <summary>The parameters this binding gets, from the bottom panel's Parameters list.</summary>
+                private sealed class RunParameters(global::StreamAssist.Scripting.IParameters parameters)
+                {{{properties}}    }
+            }
+
+            """;
     }
 
 
@@ -408,7 +549,8 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
             <Project Sdk="Microsoft.NET.Sdk">
 
               <!-- written by StreamAssist (changes here are overwritten): lets VS Code know the scripting API, for
-                   IntelliSense. The app compiles each script itself when it's saved, with Shared/*.cs in it -->
+                   IntelliSense. The app compiles each script itself when it's saved, with Shared/*.cs and its own
+                   Generated/<id>.cs (its parameters, P) in it -->
 
               <PropertyGroup>
                 <TargetFramework>net10.0</TargetFramework>
@@ -421,6 +563,7 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
               <ItemGroup>
                 <Compile Include="*.cs" />
                 <Compile Include="Shared/**/*.cs" />
+                <Compile Include="Generated/*.cs" />
                 <Using Include="StreamAssist.Scripting" />
                 <Reference Include="StreamAssist.Scripting">
                   <HintPath>{dll}</HintPath>
@@ -461,9 +604,9 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
             {{Header(title)}}
             namespace {{NamespaceOf(id)}};
 
-            public sealed class Script : StreamAssistScript
+            public sealed partial class Script : StreamAssistScript
             {
-                /// <summary>When it's triggered (Parameters has what triggered it, e.g. Parameters["user"]).</summary>
+                /// <summary>When it's triggered (P has what triggered it, e.g. P.user).</summary>
                 public override async Task RunAsync()
                 {
                 }{{released}}
@@ -483,6 +626,8 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
     private static string Header(string title) => $"// {title.Replace("\n", " ").Replace("\r", "")}{HeaderEnd}";
 
     private static string NamespaceOf(string id) => $"Scripts.{char.ToUpperInvariant(id[0])}{id[1..]}";
+
+    private string GeneratedPathOf(string id) => Path.Combine(GeneratedFolder, id + ".cs");
 
 
 
@@ -506,7 +651,9 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
     // a file that's mid-save can't be read for a moment (editors, OneDrive), so reading is tried a few times
     private (CompiledScript? Script, ScriptCompileError? Error) CompileWithRetries(string path)
     {
-        var shared = Directory.Exists(SharedFolder) ? Directory.GetFiles(SharedFolder, "*.cs", SearchOption.AllDirectories) : [];
+        var shared = Directory.Exists(SharedFolder) ? Directory.GetFiles(SharedFolder, "*.cs", SearchOption.AllDirectories).ToList() : [];
+        var generated = GeneratedPathOf(Path.GetFileNameWithoutExtension(path));
+        if (File.Exists(generated)) shared.Add(generated);
         for (var attempt = 0; ; attempt++)
         {
             var result = ScriptCompiler.Compile(path, shared);
@@ -525,14 +672,35 @@ public sealed class ScriptManager : IBindableScripts, IDisposable
 
 
 
-    // keeps the last MaxCompileLogLines lines
-    private void AddToCompileLog(string id, IEnumerable<string> messages)
+    // on the UI thread, keeps the last MaxOutputLines lines
+    private void WriteOutput(string id, IEnumerable<string> messages)
     {
-        if (!_compileLogs.TryGetValue(id, out var lines)) _compileLogs[id] = lines = [];
+        if (AddOutput(id, messages)) OutputChanged?.Invoke(id);
+    }
+
+
+
+    private bool AddOutput(string id, IEnumerable<string> messages)
+    {
+        if (!_outputs.TryGetValue(id, out var lines)) _outputs[id] = lines = [];
         var time = $"[{DateTime.Now:HH:mm:ss}] ";
+        var count = lines.Count;
         lines.AddRange(messages.Select(m => time + m));
-        if (lines.Count > MaxCompileLogLines) lines.RemoveRange(0, lines.Count - MaxCompileLogLines);
-        CompileLogChanged?.Invoke(id);
+        if (lines.Count > MaxOutputLines) lines.RemoveRange(0, lines.Count - MaxOutputLines);
+        return lines.Count != count || count == MaxOutputLines;
+    }
+
+
+
+    // what runs printed since the last flush, each script's Output told once
+    private void FlushOutput()
+    {
+        Interlocked.Exchange(ref _isOutputPosted, 0);
+        var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (_pendingOutput.TryDequeue(out var line))
+            if (AddOutput(line.Id, [line.Line])) changed.Add(line.Id);
+
+        foreach (var id in changed) OutputChanged?.Invoke(id);
     }
 
 

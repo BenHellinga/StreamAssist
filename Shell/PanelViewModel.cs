@@ -21,6 +21,9 @@ public partial class PanelViewModel : ViewModelBase
 
     [ObservableProperty] private ViewModelBase? _content;
 
+    // everything it has shown, kept with its view so showing it again is instant (the tabs own and dispose them)
+    public KeptPages Pages { get; } = new();
+
 
 
     // constructor
@@ -52,14 +55,24 @@ public partial class PanelViewModel : ViewModelBase
 
 
 
+    // shows this content (null hides the panel); the one shown before is kept, its tab disposes it
     public void TransferContent(ViewModelBase? content)
     {
         if (content != null ^ _isVisible)
             SetIsVisibile(!_isVisible);
 
-        ViewModelBase? oldContent = Content;
         Content = content;
-        oldContent?.Dispose();
+        Pages.Show(content);
+    }
+
+
+
+    // content its tab disposed: its view goes too
+    public void Forget(ViewModelBase? content)
+    {
+        if (content == null) return;
+        if (Content == content) TransferContent(null);
+        Pages.Forget(content);
     }
 
 
@@ -122,6 +135,5 @@ public partial class PanelViewModel : ViewModelBase
     public override void Dispose()
     {
         _layout.PanelSizeChanged -= OnLayoutPanelSizeChanged;
-        Content?.Dispose();
     }
 }

@@ -81,6 +81,6 @@ public class RemovePartyItemAction : ActionBlock
     protected override async Task ExecuteAsync(TriggerContext context)
     {
         var widget = await _widget.EvaluateAsync(context);
-        Api(context).Widgets.RemovePartyItems(widget, await _file.EvaluateAsync(context));
+        Api(context).Widgets.RemoveImages(widget, await _file.EvaluateAsync(context));
     }
 }

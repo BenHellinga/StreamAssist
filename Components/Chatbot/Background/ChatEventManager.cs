@@ -110,7 +110,19 @@ public class ChatEventManager : IDisposable
                 model.TryRunEvent(ChatEvents.Raid, raid);
                 break;
 
+            // a chat notification: only a shared watch streak is an event (subs, raids... come as their own events)
+            case TwitchEvent.ChatNotification:
+                if (e.GetString("notice_type") != "watch_streak") break;
+
+                var streak = Parameters(e, "chatter_user");
+                streak["streak"] = e.GetString("watch_streak", "streak_count") ?? "";
+                streak["points"] = e.GetString("watch_streak", "channel_points_awarded") ?? "";
+                streak["message"] = e.GetString("message", "text") ?? "";
+                model.TryRunEvent(ChatEvents.WatchStreak, streak);
+                break;
+
             case TwitchEvent.StreamOnline:
+                model.ChatHistory.StartNewStream(); // everyone's next message is their first again
                 model.TryRunEvent(ChatEvents.StreamOnline, Parameters(e, null));
                 break;
 

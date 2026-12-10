@@ -17,6 +17,7 @@ public static class ChatEvents
     public const string GiftSubs = "giftSubs";
     public const string Cheer = "cheer";
     public const string Raid = "raid";
+    public const string WatchStreak = "watchStreak"; // a viewer shared their watch streak in chat
     public const string StreamOnline = "streamOnline";
     public const string StreamOffline = "streamOffline";
     public const string AppStarted = "appStarted"; // once per launch, after the startup connection attempts (AppStartedManager)
@@ -36,6 +37,7 @@ public static class ChatEvents
         (GiftSubs, "Gift Subs"),
         (Cheer, "Cheer"),
         (Raid, "Raid"),
+        (WatchStreak, "Watch Streak"),
         (StreamOnline, "Stream Online"),
         (StreamOffline, "Stream Offline"),
         (AppStarted, "App Started"),
@@ -68,13 +70,16 @@ public static class ChatEvents
     [
         .. User("the chatter"),
         new("message", ValueKind.Text, "the whole message", "hello chat"),
+        new("messageText", ValueKind.Text, "the message without its twitch emotes (other sites' emotes, e.g. 7TV, stay)", "hello chat"),
         new("messageId", ValueKind.Text, "the message's twitch id", "0"),
+        new("rewardId", ValueKind.Text, "the reward's twitch id if it was sent with a redeem that asks for text, empty if not"),
         new("color", ValueKind.Text, "the chatter's name color, e.g. #00FF7F (empty if they never picked one)", "#00FF7F"),
         new("badges", ValueKind.Text, "the chatter's badges, e.g. moderator,subscriber"),
         new("isBroadcaster", ValueKind.Bool, "true if it's you"),
         new("isModerator", ValueKind.Bool, "true if the chatter is a moderator"),
         new("isVip", ValueKind.Bool, "true if the chatter is a VIP"),
         new("isSubscriber", ValueKind.Bool, "true if the chatter is subscribed"),
+        new("isFirstMessage", ValueKind.Bool, "true if it's the chatter's first message this stream (since it went live, or since the app started if it was already live)"),
         new("fromChannel", ValueKind.Text, "the display name of the channel it was typed in: yours, or another one in a shared chat", "TestChannel"),
         new("fromChannelLogin", ValueKind.Text, "the login name (lowercase) of the channel it was typed in", "testchannel"),
         new("fromChannelId", ValueKind.Text, "the twitch id of the channel it was typed in", "0"),
@@ -126,6 +131,14 @@ public static class ChatEvents
             .. Common,
         ],
         Raid => [.. User("the raider"), new("viewers", ValueKind.Int, "how many viewers came with the raid", "5"), .. Common],
+        WatchStreak =>
+        [
+            .. User("the viewer"),
+            new("streak", ValueKind.Int, "how many of your streams in a row they've watched (Twitch only sends milestones, e.g. 3, 5, 10)", "5"),
+            new("points", ValueKind.Int, "the channel points Twitch gave them for it", "350"),
+            new("message", ValueKind.Text, "what they typed with it (empty if nothing)", "hello chat"),
+            .. Common,
+        ],
         AppStarted => [new("timestamp", ValueKind.Text, "when it started, e.g. 2026-10-28 18:30:00", "2026-01-01 18:30:00")],
         _ => Common,
     };
@@ -173,6 +186,12 @@ public static class ChatEvents
                 parameters["viewers"] = amount;
                 break;
 
+            case WatchStreak:
+                parameters["streak"] = amount;
+                parameters["points"] = "350";
+                parameters["message"] = text;
+                break;
+
             case null: // a redeem
                 parameters["reward"] = reward ?? "";
                 parameters["rewardId"] = "0";
@@ -197,7 +216,7 @@ public static class ChatEvents
 
 
     // a made-up chat message's parameters for the chat command test panel (the same names TwitchEvent.ChatParameters gives)
-    public static Dictionary<string, string> SampleChatParameters(string user, string message, bool isModerator, bool isVip, bool isSubscriber)
+    public static Dictionary<string, string> SampleChatParameters(string user, string message, bool isModerator, bool isVip, bool isSubscriber, bool isFirstMessage = false)
     {
         var badges = new List<string>();
         if (isModerator) badges.Add("moderator");
@@ -206,13 +225,16 @@ public static class ChatEvents
 
         var parameters = SampleParameters(Follow, user, "", "", "");
         parameters["message"] = message;
+        parameters["messageText"] = message;
         parameters["messageId"] = "0";
+        parameters["rewardId"] = "";
         parameters["color"] = "";
         parameters["badges"] = string.Join(",", badges);
         parameters["isBroadcaster"] = "false";
         parameters["isModerator"] = isModerator ? "true" : "false";
         parameters["isVip"] = isVip ? "true" : "false";
         parameters["isSubscriber"] = isSubscriber ? "true" : "false";
+        parameters["isFirstMessage"] = isFirstMessage ? "true" : "false";
         parameters["fromChannel"] = parameters["channel"]; // typed in your own chat
         parameters["fromChannelLogin"] = parameters["channelLogin"];
         parameters["fromChannelId"] = parameters["channelId"];

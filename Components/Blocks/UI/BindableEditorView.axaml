@@ -175,16 +175,16 @@
 
                         <!-- title, Clear beside it (as on the output console) -->
                         <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" Height="{DynamicResource ControlHeight}">
-                            <TextBlock Classes="Label" Text="Compile Output" VerticalAlignment="Center"/>
-                            <Button Content="Clear" Command="{Binding ClearCompileOutputPressedCommand}"
+                            <TextBlock Classes="Label" Text="Output" VerticalAlignment="Center"/>
+                            <Button Content="Clear" Command="{Binding ClearOutputPressedCommand}"
                                     Height="{DynamicResource ControlHeight}" VerticalContentAlignment="Center"/>
                         </StackPanel>
                     </StackPanel>
 
                     <Border DockPanel.Dock="Top" Classes="Divider"/>
 
-                    <!-- this session's compiles of the script ([time]s muted, scrolls to new lines), like the console -->
-                    <console:LogView Text="{Binding CompileOutput}"/>
+                    <!-- this session's compiles, Prints and errors of the script ([time]s muted, scrolls to new lines), like the console -->
+                    <console:LogView Text="{Binding Output}"/>
                 </DockPanel>
 
             </Grid>
