@@ -306,7 +306,7 @@ public sealed class WidgetManager : IDisposable
                     ["ballRadius"] = board.BallRadius,
                     ["walls"] = new JsonArray([.. board.Drawn.Select(w => (JsonNode)new JsonArray(w.X1, w.Y1, w.X2, w.Y2))]),
                     ["buckets"] = new JsonArray([.. board.Buckets.Select(b => (JsonNode)new JsonObject
-                        { ["text"] = b.Text, ["color"] = b.Color, ["left"] = b.Left, ["right"] = b.Right })]),
+                        { ["text"] = b.Text, ["label"] = b.Shown, ["color"] = b.Color, ["left"] = b.Left, ["right"] = b.Right })]),
                     ["bucketTop"] = board.BucketTop,
                     ["floor"] = board.Floor,
                     ["bounds"] = new JsonArray(board.Left, board.Top, board.Right, board.Bottom),
@@ -375,6 +375,7 @@ public sealed class WidgetManager : IDisposable
         foreach (var shape in motion.Dice.Select(d => d.Shape).Distinct())
             shapes[shape.Sides.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
             {
+                ["surface"] = shape.IsSurface,
                 ["vertices"] = new JsonArray([.. shape.Vertices.Select(v => (JsonNode)Vector(v))]),
                 ["faces"] = new JsonArray([.. shape.Faces.Select(f => (JsonNode)new JsonObject
                 {
@@ -401,7 +402,7 @@ public sealed class WidgetManager : IDisposable
                 ["color"] = DiceWidget.ColorOf(d.Color, run.Color),
                 ["numberColor"] = DiceWidget.ColorOf(d.NumberColor, run.NumberColor),
                 ["shown"] = d.Shown,
-                ["big"] = d.ShowBig || d.Shape.Sides > DiceNumbers.BigAbove,
+                ["big"] = DiceNumbers.IsBig(d.ShowBig, d.Shape.Sides),
                 ["path"] = new JsonArray([.. d.Path.Select((v, i) => (JsonNode)Math.Round(v, i % DieRoll.Stride < 3 ? 2 : 4))]),
             })]),
             ["sampleMs"] = DiceMotion.SampleSeconds * 1000,
@@ -459,7 +460,7 @@ public sealed class WidgetManager : IDisposable
 
 
     private static JsonArray SlicesJson(IEnumerable<WheelSlice> slices) =>
-        [.. slices.Select(s => (JsonNode)new JsonObject { ["text"] = s.Text, ["color"] = s.Color, ["start"] = s.Start, ["end"] = s.End })];
+        [.. slices.Select(s => (JsonNode)new JsonObject { ["text"] = s.Text, ["label"] = s.Shown, ["color"] = s.Color, ["start"] = s.Start, ["end"] = s.End })];
 
 
 

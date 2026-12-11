@@ -92,9 +92,9 @@ public sealed class WheelPreview : Control
             var span = (slice.End - slice.Start) * Math.PI / 180;
             var min = r * MinTextSize / 100;
             var fontSize = Math.Max(min, Math.Min(r * 0.11, r * span * 0.45));
-            var width = Fit(slice.Text, fontSize, double.PositiveInfinity, Brushes.White).Width;
+            var width = Fit(slice.Shown, fontSize, double.PositiveInfinity, Brushes.White).Width;
             if (width > r * 0.72) fontSize = Math.Max(min, fontSize * r * 0.72 / width);
-            var text = Fit(slice.Text, fontSize, r * 0.72, Contrast(color));
+            var text = Fit(slice.Shown, fontSize, r * 0.72, Contrast(color));
             using (context.PushTransform(Matrix.CreateTranslation(-text.Width + r * 0.92, -text.Height / 2)
                        * Matrix.CreateRotation(mid * Math.PI / 180) * Matrix.CreateTranslation(center.X, center.Y)))
                 context.DrawText(text, new Point(0, 0));
@@ -248,8 +248,8 @@ public sealed class PlinkoPreview : Control
             var bucket = board.Buckets[i];
             var rect = new Rect(At(bucket.Left, board.BucketTop), At(bucket.Right, board.Floor));
             var width = rect.Width * 0.85;
-            var size = FitSize(bucket.Text, PlinkoBoard.LabelMax * scale, PlinkoBoard.LabelMin * scale, width);
-            var label = Fit(bucket.Text, size, width);
+            var size = FitSize(bucket.Shown, PlinkoBoard.LabelMax * scale, PlinkoBoard.LabelMin * scale, width);
+            var label = Fit(bucket.Shown, size, width);
             var count = Fit((i < frame.Counts.Count ? frame.Counts[i] : 0).ToString(CultureInfo.InvariantCulture), size, width);
             DrawOutlined(context, label, new Point(rect.Center.X - label.Width / 2, rect.Center.Y - size * 0.6 - label.Height / 2), outline);
             DrawOutlined(context, count, new Point(rect.Center.X - count.Width / 2, rect.Center.Y + size * 0.6 - count.Height / 2), outline);
@@ -401,49 +401,53 @@ public sealed class DicePreview : Control
             Point On(V3 v) => new(center.X + v.X * r, center.Y + v.Y * r);
             var corners = die.Shape.Vertices.Select(v => On(die.Turn.Apply(v))).ToArray(); // each corner once
 
-            // the faces towards the viewer, one geometry per shade (a many-sided die has hundreds: drawn one by one, they lag)
-            var shades = new SortedDictionary<int, StreamGeometryContext>();
-            var geometries = new Dictionary<int, StreamGeometry>();
-            var labels = new List<DieFace>();
-            foreach (var face in die.Shape.Faces)
+            if (die.Shape.IsSurface) DrawSurface(context, die, center, corners, color, numberBrush, light, r, scale);
+            else
             {
-                var normal = die.Turn.Apply(face.Normal);
-                if (normal.Z <= 1e-3) continue; // facing away
-
-                var level = (int)Math.Round(32 * Math.Max(0, normal.Dot(light)));
-                if (!shades.TryGetValue(level, out var g))
+                // the faces towards the viewer, one geometry per shade (a many-sided die has hundreds: drawn one by one, they lag)
+                var shades = new SortedDictionary<int, StreamGeometryContext>();
+                var geometries = new Dictionary<int, StreamGeometry>();
+                var labels = new List<DieFace>();
+                foreach (var face in die.Shape.Faces)
                 {
-                    geometries[level] = new StreamGeometry();
-                    shades[level] = g = geometries[level].Open();
-                }
-                g.BeginFigure(corners[face.Corners[0]], true);
-                foreach (var corner in face.Corners.Skip(1)) g.LineTo(corners[corner]);
-                g.EndFigure(true);
-                if (face.Label > 0 && normal.Z >= 0.3) labels.Add(face);
-            }
-            foreach (var (level, g) in shades)
-            {
-                g.Dispose();
-                context.DrawGeometry(new SolidColorBrush(Shade(color, 0.5 + 0.5 * level / 32.0)), edge, geometries[level]);
-            }
+                    var normal = die.Turn.Apply(face.Normal);
+                    if (normal.Z <= 1e-3) continue; // facing away
 
-            // their numbers (foreshortened with them), unless too small to read on stream (under 6 board pixels)
-            foreach (var face in labels)
-            {
-                var text = DiceNumbers.Text(die.LabelOf(face.Label), die.Shape.Sides);
-                var size = face.Size * r * DiceNumbers.SizeFor(text);
-                if (size / scale < 6) continue;
-                var label = Text(text, Math.Max(1, size), numberBrush);
-                var at = On(die.Turn.Apply(face.Center));
-                var (right, up) = (die.Turn.Apply(face.Right), die.Turn.Apply(face.Up));
-                using (context.PushTransform(new Matrix(right.X, right.Y, -up.X, -up.Y, at.X, at.Y)))
-                    context.DrawText(label, new Point(-label.Width / 2, -label.Height / 2));
+                    var level = (int)Math.Round(32 * Math.Max(0, normal.Dot(light)));
+                    if (!shades.TryGetValue(level, out var g))
+                    {
+                        geometries[level] = new StreamGeometry();
+                        shades[level] = g = geometries[level].Open();
+                    }
+                    g.BeginFigure(corners[face.Corners[0]], true);
+                    foreach (var corner in face.Corners.Skip(1)) g.LineTo(corners[corner]);
+                    g.EndFigure(true);
+                    if (face.Label > 0 && normal.Z >= 0.3) labels.Add(face);
+                }
+                foreach (var (level, g) in shades)
+                {
+                    g.Dispose();
+                    context.DrawGeometry(new SolidColorBrush(Shade(color, 0.5 + 0.5 * level / 32.0)), edge, geometries[level]);
+                }
+
+                // their numbers (foreshortened with them), unless too small to read on stream (under 6 board pixels)
+                foreach (var face in labels)
+                {
+                    var text = DiceNumbers.Text(die.LabelOf(face.Label), die.Shape.Sides);
+                    var size = face.Size * r * DiceNumbers.SizeFor(text);
+                    if (size / scale < 6) continue;
+                    var label = Text(text, Math.Max(1, size), numberBrush);
+                    var at = On(die.Turn.Apply(face.Center));
+                    var (right, up) = (die.Turn.Apply(face.Right), die.Turn.Apply(face.Up));
+                    using (context.PushTransform(new Matrix(right.X, right.Y, -up.X, -up.Y, at.X, at.Y)))
+                        context.DrawText(label, new Point(-label.Width / 2, -label.Height / 2));
+                }
             }
 
             // landed: its number big on it (a many-sided die's, or one whose number is underneath, like a d4's)
             if (frame.Landed && die.ShowBig)
             {
-                var big = Text(die.Result.ToString(CultureInfo.InvariantCulture), r * 0.75, numberBrush);
+                var big = Text(DiceNumbers.Text(die.Result, die.Shape.Sides), r * 0.75, numberBrush);
                 var at = new Point(center.X - big.Width / 2, center.Y - big.Height / 2);
                 if (big.BuildGeometry(at) is { } geometry) context.DrawGeometry(numberBrush, new Pen(new SolidColorBrush(Shade(color, 0.35)), Math.Max(1, r * 0.06)), geometry);
             }
@@ -458,6 +462,44 @@ public sealed class DicePreview : Control
             var box = new Rect(board.Center.X - text.Width / 2 - pad, board.Center.Y - size * 0.85, text.Width + pad * 2, size * 1.7);
             context.DrawRectangle(new SolidColorBrush(Color.FromArgb(235, 15, 15, 15)), new Pen(Brushes.White, Math.Max(2, size * 0.12)), box, box.Height * 0.25, box.Height * 0.25);
             context.DrawText(text, new Point(box.Center.X - text.Width / 2, box.Center.Y - text.Height / 2));
+        }
+    }
+
+
+
+    // a surface (a d1's Möbius strip): both sides of a face show, so every face is drawn, the farthest first, lit on
+    // whichever side faces the viewer; each edged in its own colour so the seams between faces don't show. Its 1s are
+    // drawn just after the faces around them (so the band's near parts still cover them), read from either side
+    private static void DrawSurface(DrawingContext context, DiePose die, Point middle, Point[] corners, Color color, IBrush numberBrush, V3 light, double r, double scale)
+    {
+        var faces = die.Shape.Faces.Select(f => (Face: f, Z: die.Turn.Apply(f.Center).Z, Normal: die.Turn.Apply(f.Normal), One: false)).ToList();
+        var order = faces.Concat(faces.Where(f => f.Face.Label > 0).Select(f => f with { Z = f.Z + 0.12, One = true })).OrderBy(f => f.Z);
+        foreach (var (face, _, normal, one) in order)
+        {
+            var side = normal.Z < 0 ? -1 : 1;
+            if (one)
+            {
+                var size = face.Size * r * DiceNumbers.SizeFor("1");
+                if (size / scale < 6) continue;
+                var label = Text("1", size, numberBrush);
+                var center = die.Turn.Apply(face.Center);
+                var origin = new Point(middle.X + center.X * r, middle.Y + center.Y * r);
+                var (right, up) = (die.Turn.Apply(face.Right), die.Turn.Apply(face.Up));
+                using (context.PushTransform(new Matrix(side * right.X, side * right.Y, -up.X, -up.Y, origin.X, origin.Y))) // from behind, its right is the other way
+                    context.DrawText(label, new Point(-label.Width / 2, -label.Height / 2));
+                continue;
+            }
+
+            var lit = Math.Max(0, side * normal.Dot(light));
+            var brush = new SolidColorBrush(Shade(color, 0.5 + 0.5 * lit));
+            var geometry = new StreamGeometry();
+            using (var g = geometry.Open())
+            {
+                g.BeginFigure(corners[face.Corners[0]], true);
+                foreach (var corner in face.Corners.Skip(1)) g.LineTo(corners[corner]);
+                g.EndFigure(true);
+            }
+            context.DrawGeometry(brush, new Pen(brush, Math.Max(1, r * 0.02), lineJoin: PenLineJoin.Round), geometry);
         }
     }
 

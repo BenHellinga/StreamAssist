@@ -15,7 +15,10 @@ public readonly record struct PlinkoSegment(double X1, double Y1, double X2, dou
 
 
 // a bucket at the bottom, from Left to Right (board units), as wide as its share of the weights
-public sealed record PlinkoBucket(string Text, string Color, double Left, double Right);
+public sealed record PlinkoBucket(string Text, string Color, double Left, double Right, string Label = "")
+{
+    public string Shown => Label == "" ? Text : Label; // what's written on it (the result is still its Text)
+}
 
 
 
@@ -88,7 +91,7 @@ public sealed record PlinkoBoard(
         foreach (var bucket in buckets)
         {
             var right = left + bucket.Weight / total * 2 * bottomX;
-            list.Add(new(bucket.Text, bucket.Color, left, right));
+            list.Add(new(bucket.Text, bucket.Color, left, right, bucket.Label));
             left = right;
         }
         for (var i = 0; i < list.Count - 1; i++) walls.Add(new(list[i].Right, bucketTop, list[i].Right, floor));
@@ -896,6 +899,7 @@ public sealed class PlinkoWidget : QueueWidget, IJsonOnDeserialized
         var copy = new WidgetOption();
         copy.SetColor(bucket.Color);
         copy.SetWeight(bucket.Weight);
+        copy.SetLabel(bucket.Label);
         copy.SetText(bucket.Text);
         return copy;
     }

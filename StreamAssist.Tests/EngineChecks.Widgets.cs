@@ -393,11 +393,24 @@ internal static partial class EngineChecks
         for (var i = 0; i < 300; i++) seen.Add(DiceMotion.Simulate([(6, "", "")], 0.5, 400, 400, 80, random).Dice[0].Result);
         Check("dice: every face comes up", seen.SetEquals(Enumerable.Range(1, 6)));
 
+        var strips = DiceMotion.Simulate([.. Enumerable.Range(0, 4).Select(_ => (1, "", ""))], 3, 1280, 720, 120, new Random(11));
+        var strip = DieShape.For(1);
+        Check("dice: a d1 is a Möbius strip (a surface, a 1 printed at 4 spots): it lands on the board, a 1 drawn big",
+            strip.IsSurface && strip.Faces.Count > 20 && strip.Faces.Count(f => f.Label == 1) == 4 && strips.Total == 4
+            && strips.Dice.Select((d, i) => d.Result == 1 && DiceNumbers.IsBig(d.ShowBig, d.Shape.Sides) && OnBoard(strips.PositionAt(i, 3))
+                && strips.PositionAt(i, 2.95) is var before && strips.PositionAt(i, 3) is var after
+                && Math.Abs(before.X - after.X) + Math.Abs(before.Y - after.Y) < 0.5).All(b => b));
+        var sad = DiceMotion.Simulate([.. Enumerable.Range(0, 4).Select(_ => (0, "", ""))], 3, 1280, 720, 120, new Random(12));
+        Check("dice: a d0 is a coin with a sad face on both sides that always rolls 0, lying flat",
+            !DieShape.For(0).IsSurface && DieShape.For(0).Faces.Count(f => f.Label > 0) == 2 && sad.Total == 0
+            && sad.Dice.Select((d, i) => d.Result == 0 && DiceNumbers.Text(d.LabelOf(d.Shown), 0) == DiceNumbers.SadFace
+                && Math.Abs(sad.OrientationAt(i, 3).Apply(d.Shape.FaceOf(1).Normal).Z) > 0.97).All(b => b));
+
         var parsed = Die.Parse("4d6 5d20, d8+2d100");
         string ParseError(string text) { try { Die.Parse(text); return ""; } catch (StreamAssistException ex) { return ex.Message; } }
         Check("dice: notation parses (counts, sides, d alone is one), bad notation says why", parsed.Count == 12 && parsed.Count(d => d.Sides == 6) == 4
             && parsed.Count(d => d.Sides == 20) == 5 && parsed[9].Sides == 8 && parsed[11].Sides == 100
-            && ParseError("2x6") != "" && ParseError("0d6").Contains("no dice") && ParseError("2d1").Contains("sides") && ParseError("101d6").Contains("more than")
+            && ParseError("2x6") != "" && ParseError("0d6").Contains("no dice") && ParseError("2d-1").Contains("sides") && ParseError("3d1") == "" && ParseError("d0") == "" && ParseError("101d6").Contains("more than")
             && ParseError("") == "no dice given");
 
         var dice = new DiceWidget();
@@ -420,7 +433,7 @@ internal static partial class EngineChecks
 
         dice.TryApply(new DiceChanges(DieSize: 80, Color: "#123456", BoardWidth: 800, ShowTotal: false, HitSound: "Sounds/hit.wav"));
         var copy = JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(dice)) as DiceWidget;
-        var broken = JsonSerializer.Deserialize<WidgetModel>("""{"kind":"Dice","id":"x","name":"D","dice":[{"sides":1}],"rollSeconds":99,"color":"blue"}""") as DiceWidget;
+        var broken = JsonSerializer.Deserialize<WidgetModel>("""{"kind":"Dice","id":"x","name":"D","dice":[{"sides":-1}],"rollSeconds":99,"color":"blue"}""") as DiceWidget;
         Check("dice: saved and loaded with its settings and each die's colour; bad values load as the defaults", copy is { DiceText: "2d6 1d20", DieSize: 80, Color: "#123456",
             BoardWidth: 800, ShowTotal: false, HitSound: "Sounds/hit.wav" } && copy.Dice[1].Color == "#0000FF" && copy.Dice[0].Color == ""
             && broken is { DiceText: "2d6", RollSeconds: 3, Color: DiceWidget.DefaultColor });
@@ -808,6 +821,22 @@ internal static partial class EngineChecks
         Check("widgets api: a spin is a task finished with its winner; its options and times become the wheel's, its label shows; a skipped one says so",
             queued && counts && result.Outcome == RunOutcome.Finished && result.Winner is "A" or "B" && api.GetWheelWinner("Wheel") == result.Winner
             && skipped is { Outcome: RunOutcome.Skipped, Winner: "" });
+
+        var secret = api.SpinWheelAsync("Wheel", new WheelSpin { Options = [new Choice("Budder", Label: "?")], SpinSeconds = 1 });
+        var shownSlice = wheel.Spinning?.Slices is [{ Text: "Budder", Shown: "?" }];
+        var savedLabel = wheel.FilledOptions[0].Label == "?"
+            && System.Text.Json.JsonSerializer.Serialize(new WidgetOptionList("o", "w", () => "W").GetData()).Contains("label") == false;
+        var labelList = new WidgetOptionList("o", "w", () => "W");
+        labelList.LoadData([new WidgetOptionData { Text = "Margarine", Label = " ? " }, new WidgetOptionData { Text = "Dirt" }]);
+        var roundTrip = labelList.GetData() is [{ Text: "Margarine", Label: "?" }, { Text: "Dirt", Label: null }];
+        wheel.Land(wheel.Spinning!);
+        wheel.Finish(wheel.Spinning!);
+        var secretResult = await secret.WaitAsync(TimeSpan.FromSeconds(5));
+        Check("widgets api: an option's label is drawn instead of its text, the winner is still its text; saved only when set",
+            shownSlice && savedLabel && roundTrip && secretResult.Winner == "Budder");
+        wheel.ClearOptions();
+        wheel.TryAddOption("A");
+        wheel.TryAddOption("B", 3, "#00FF00");
 
         var badSpin = false;
         try { await api.SpinWheelAsync("Wheel", new WheelSpin { Options = [new Choice("C", 0)] }); }

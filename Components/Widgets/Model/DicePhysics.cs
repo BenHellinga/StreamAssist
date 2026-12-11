@@ -116,7 +116,7 @@ public static class DicePhysics
             };
 
             var body = world.CreateRigidBody();
-            body.AddShape(HullOf(sides[i]).Clone());
+            body.AddShape(sides[i] == 1 ? StripOf() : HullOf(sides[i]).Clone());
             body.Position = new JVector((float)x, (float)y, (float)(2 + random.NextDouble() * 2 + row * 0.5));
             body.Orientation = RandomTurn(random);
             body.Velocity = new JVector((float)vx, (float)vy, (float)(5 + random.NextDouble() * 10));
@@ -188,14 +188,21 @@ public static class DicePhysics
         for (var i = 0; i < bodies.Length; i++)
         {
             var shape = DieShape.For(sides[i]);
+            var end = positions[i][^1];
+            var onBoard = end.X > 0 && end.X < width && end.Y > 0 && end.Y < height;
+            if (shape.IsSurface) // a d1's strip lands however it lands: it's a 1 whichever way up
+            {
+                if (!onBoard && !last) return null;
+                dice[i] = new SimulatedDie(shape, [.. positions[i]], [.. turns[i]], shape.FaceOf(1), true);
+                continue;
+            }
+
             var turn = turns[i][^1].ToMat3();
             var up = shape.Faces.MaxBy(f => turn.Apply(f.Normal).Z)!;
             var down = shape.Faces.MinBy(f => turn.Apply(f.Normal).Z)!;
             var (face, top) = turn.Apply(up.Normal).Z > Flat && up.Label > 0 ? (up, true)
                 : turn.Apply(down.Normal).Z < -Flat && down.Label > 0 ? (down, false)
                 : (null, true);
-            var end = positions[i][^1];
-            var onBoard = end.X > 0 && end.X < width && end.Y > 0 && end.Y < height;
             if ((face == null || !onBoard) && !last)
                 return null;
             face ??= shape.Faces.Where(f => f.Label > 0).MaxBy(f => turn.Apply(f.Normal).Z)!;
@@ -239,6 +246,11 @@ public static class DicePhysics
             return Hulls[sides] = new ConvexHullShape(triangles);
         }
     }
+
+
+
+    // a d1's strip for the physics: it collides as the space its points wrap (its hole and twist don't catch anything)
+    private static PointCloudShape StripOf() => new(DieShape.For(1).Vertices.Select(J).ToList());
 
 
 

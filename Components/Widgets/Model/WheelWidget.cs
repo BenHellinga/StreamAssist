@@ -9,8 +9,12 @@ namespace StreamAssist.Components.Widgets.Model;
 
 
 
-// a slice of the wheel as it's drawn: its option and where it starts and ends, in degrees clockwise from the top
-public sealed record WheelSlice(string Text, string Color, double Start, double End);
+// a slice of the wheel as it's drawn: its option (Text, what it wins), what's written on it (Shown: its label, or its
+// text without one) and where it starts and ends, in degrees clockwise from the top
+public sealed record WheelSlice(string Text, string Color, double Start, double End, string Label = "")
+{
+    public string Shown => Label == "" ? Text : Label;
+}
 
 
 
@@ -335,7 +339,7 @@ public sealed class WheelWidget : QueueWidget
         foreach (var option in options)
         {
             var end = start + option.Weight / total * 360;
-            slices.Add(new(option.Text, option.Color, start, end));
+            slices.Add(new(option.Text, option.Color, start, end, option.Label));
             start = end;
         }
         return slices;

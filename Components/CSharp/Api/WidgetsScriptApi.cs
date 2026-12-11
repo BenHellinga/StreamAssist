@@ -394,7 +394,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
 
 
     private static List<WidgetOptionData>? Options(IReadOnlyList<Choice>? choices) =>
-        choices?.Select(c => new WidgetOptionData { Text = c.Text ?? "", Weight = c.Weight, Color = c.Color ?? "" }).ToList();
+        choices?.Select(c => new WidgetOptionData { Text = c.Text ?? "", Weight = c.Weight, Color = c.Color ?? "", Label = c.Label ?? "" }).ToList();
 
 
 

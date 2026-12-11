@@ -387,9 +387,9 @@ function drawPlinko(now) {
     const x0 = X(bucket.left), x1 = X(bucket.right), y0 = Y(board.bucketTop), y1 = Y(board.floor);
     const width = (x1 - x0) * 0.85, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
     ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "rgba(0,0,0,0.8)";
-    const size = fitSize(bucket.text, board.labelMax * scale, board.labelMin * scale, width);
+    const size = fitSize(bucket.label, board.labelMax * scale, board.labelMin * scale, width);
     ctx.lineWidth = Math.max(2, size * 0.18);
-    const label = fit(bucket.text, width), count = fit(`${counts[i] || 0}`, width);
+    const label = fit(bucket.label, width), count = fit(`${counts[i] || 0}`, width);
     ctx.strokeText(label, mx, my - size * 0.6); ctx.fillText(label, mx, my - size * 0.6);
     ctx.strokeText(count, mx, my + size * 0.6); ctx.fillText(count, mx, my + size * 0.6);
   });
@@ -476,14 +476,14 @@ function drawWheel(now) {
     ctx.save();
     ctx.rotate(mid);
     ctx.font = `bold ${fontSize}px "Segoe UI", system-ui, sans-serif`;
-    const width = ctx.measureText(s.text).width;
+    const width = ctx.measureText(s.label).width;
     if (width > r * 0.72) {
       fontSize = Math.max(min, fontSize * r * 0.72 / width);
       ctx.font = `bold ${fontSize}px "Segoe UI", system-ui, sans-serif`;
     }
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
     ctx.fillStyle = contrast(s.color);
-    ctx.fillText(fit(s.text, r * 0.72), r * 0.92, 0);
+    ctx.fillText(fit(s.label, r * 0.72), r * 0.92, 0);
     ctx.restore();
   });
 
@@ -551,7 +551,7 @@ function shade(hex, k) {
   const n = parseInt(hex.slice(1), 16), c = v => Math.max(0, Math.min(255, Math.round(v * k)));
   return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`;
 }
-const dieText = (label, sides) => sides >= 9 && (label === 6 || label === 9) ? `${label}.` : `${label}`;
+const dieText = (label, sides) => sides === 0 ? "☹" : sides >= 9 && (label === 6 || label === 9) ? `${label}.` : `${label}`;
 const dieTextSize = text => { const n = text.replace(/\.$/, "").length; return n === 1 ? 1.25 : n === 2 ? 0.95 : 0.7; };
 
 // draws the roll where it is now; gives whether it still moves (false once it's faded out, or while paused)
@@ -597,44 +597,73 @@ function drawDice(now) {
     const at = shape.vertices.map(v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; }); // each corner once
     const on = v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; };
 
-    // the faces towards the viewer, one path per shade (a many-sided die has hundreds: drawn one by one, they lag)
-    const shades = new Map(), labels = [];
-    for (const face of shape.faces) {
-      const n = apply(turn, face.normal);
-      if (n[2] <= 1e-3) continue;
-      const level = Math.round(32 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
-      if (!shades.has(level)) shades.set(level, new Path2D());
-      const path = shades.get(level);
-      face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) path.moveTo(px, py); else path.lineTo(px, py); });
-      path.closePath();
-      if (face.label > 0 && n[2] >= 0.3) labels.push(face);
-    }
-    ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.03); ctx.strokeStyle = shade(d.color, 0.45);
-    for (const [level, path] of shades) {
-      ctx.fillStyle = shade(d.color, 0.5 + 0.5 * level / 32);
-      ctx.fill(path); ctx.stroke(path);
-    }
+    if (shape.surface) {
+      // a surface (a d1's Möbius strip): both sides of a face show, so every face is drawn, the farthest first, lit on
+      // whichever side faces the viewer; each edged in its own colour so the seams between faces don't show. Its 1s are
+      // drawn just after the faces around them (so the band's near parts still cover them), read from either side
+      const faces = shape.faces.map(face => ({ face, z: apply(turn, face.center)[2], n: apply(turn, face.normal) }));
+      const order = [...faces, ...faces.filter(f => f.face.label > 0).map(f => ({ ...f, one: true, z: f.z + 0.12 }))].sort((p, q) => p.z - q.z);
+      ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.02); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      for (const { face, n, one } of order) {
+        const side = n[2] < 0 ? -1 : 1;
+        if (one) {
+          const size = face.size * r * dieTextSize("1");
+          if (size < 6) continue;
+          const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
+          ctx.save();
+          ctx.transform(side * rt[0], side * rt[1], -u[0], -u[1], cx, cy); // from behind, its right is the other way
+          ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+          ctx.fillStyle = d.numberColor; ctx.fillText("1", 0, 0);
+          ctx.restore();
+          continue;
+        }
+        const lit = Math.max(0, side * (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
+        ctx.beginPath();
+        face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+        ctx.closePath();
+        ctx.fillStyle = ctx.strokeStyle = shade(d.color, 0.5 + 0.5 * lit);
+        ctx.fill(); ctx.stroke();
+      }
+    } else {
+      // the faces towards the viewer, one path per shade (a many-sided die has hundreds: drawn one by one, they lag)
+      const shades = new Map(), labels = [];
+      for (const face of shape.faces) {
+        const n = apply(turn, face.normal);
+        if (n[2] <= 1e-3) continue;
+        const level = Math.round(32 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
+        if (!shades.has(level)) shades.set(level, new Path2D());
+        const path = shades.get(level);
+        face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) path.moveTo(px, py); else path.lineTo(px, py); });
+        path.closePath();
+        if (face.label > 0 && n[2] >= 0.3) labels.push(face);
+      }
+      ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.03); ctx.strokeStyle = shade(d.color, 0.45);
+      for (const [level, path] of shades) {
+        ctx.fillStyle = shade(d.color, 0.5 + 0.5 * level / 32);
+        ctx.fill(path); ctx.stroke(path);
+      }
 
-    // their numbers (foreshortened with them), unless too small to read
-    ctx.fillStyle = d.numberColor; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    for (const face of labels) {
-      const text = dieText(face.label === d.shown ? d.result : face.label === d.result ? d.shown : face.label, d.sides);
-      const size = face.size * r * dieTextSize(text);
-      if (size < 6) continue;
-      const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
-      ctx.save();
-      ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
-      ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
-      ctx.fillText(text, 0, 0);
-      ctx.restore();
+      // their numbers (foreshortened with them), unless too small to read
+      ctx.fillStyle = d.numberColor; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      for (const face of labels) {
+        const text = dieText(face.label === d.shown ? d.result : face.label === d.result ? d.shown : face.label, d.sides);
+        const size = face.size * r * dieTextSize(text);
+        if (size < 6) continue;
+        const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
+        ctx.save();
+        ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
+        ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText(text, 0, 0);
+        ctx.restore();
+      }
     }
 
     // landed: its number big on it (a many-sided die's faces are small; a d4's number is underneath)
     if (landed && d.big) {
       ctx.font = `bold ${r * 0.75}px "Segoe UI", system-ui, sans-serif`;
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(`${d.result}`, x, y);
-      ctx.fillStyle = d.numberColor; ctx.fillText(`${d.result}`, x, y);
+      ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(dieText(d.result, d.sides), x, y);
+      ctx.fillStyle = d.numberColor; ctx.fillText(dieText(d.result, d.sides), x, y);
     }
   }
 

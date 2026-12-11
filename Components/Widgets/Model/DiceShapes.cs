@@ -84,7 +84,8 @@ public sealed record DieFace(int[] Corners, int Label, V3 Center, V3 Normal, V3 
 
 
 
-// the shape of a die with that many sides, as big as fits in a radius of 1: d2 a coin, d3 a triangular prism, d4, d6,
+// the shape of a die with that many sides, as big as fits in a radius of 1: d0 a coin with a sad face on both sides, d1
+// a Möbius strip (one side, so it's always a 1; a surface, not a solid: IsSurface), d2 a coin, d3 a triangular prism, d4, d6,
 // d8, d12 and d20 the usual solids, other even dice up to d24 d10-like (trapezohedrons, every face a kite), everything
 // else (odd ones, and from d26) a ball of evenly spread faces. Each is the space inside one plane per face, so every
 // numbered face is really there. Numbers are paired so opposite faces add up to sides + 1, like real dice
@@ -104,6 +105,7 @@ public sealed class DieShape
 
 
     public int Sides { get; }
+    public bool IsSurface { get; } // a d1's strip: both sides of each face show, nothing numbered on it
     public IReadOnlyList<V3> Vertices { get; }
     public IReadOnlyList<DieFace> Faces { get; }
 
@@ -113,12 +115,13 @@ public sealed class DieShape
 
 
 
-    private DieShape(int sides, IReadOnlyList<V3> vertices, IReadOnlyList<DieFace> faces)
+    private DieShape(int sides, IReadOnlyList<V3> vertices, IReadOnlyList<DieFace> faces, bool isSurface = false)
     {
         Sides = sides;
+        IsSurface = isSurface;
         Vertices = vertices;
         Faces = faces;
-        _byLabel = faces.Where(f => f.Label > 0).ToDictionary(f => f.Label);
+        _byLabel = faces.Where(f => f.Label > 0).GroupBy(f => f.Label).ToDictionary(g => g.Key, g => g.First()); // a d0's two: the first
     }
 
 
@@ -158,6 +161,7 @@ public sealed class DieShape
 
     private static DieShape Build(int sides)
     {
+        if (sides == 1) return Mobius();
         var planes = Planes(sides);
         var vertices = new List<V3>();
         var faces = new List<(int[] Corners, bool Numbered, V3 Normal)>();
@@ -199,7 +203,7 @@ public sealed class DieShape
 
         switch (sides)
         {
-            case 2: // a coin: two numbered sides, a 24-sided rim
+            case 0 or 2: // a coin: two numbered sides, a 24-sided rim
                 Add(new(0, 0, 1), 0.22);
                 Add(new(0, 0, -1), 0.22);
                 for (var k = 0; k < 24; k++) Add(new(Math.Cos(k * Math.PI / 12), Math.Sin(k * Math.PI / 12), 0), 1, false);
@@ -269,6 +273,46 @@ public sealed class DieShape
 
 
 
+    // a d1: a Möbius strip, a band with a half twist (so it has only one side), in quads around it (the band is straight
+    // across, so one quad spans it). Its faces' normals flip where the band meets itself again, so it's drawn from both
+    // sides (IsSurface). A 1 is printed across the band at Ones spots round it, standing across the band, as big as fits
+    private static DieShape Mobius()
+    {
+        const int around = 64, across = 1, ones = 4;
+        const double half = 0.45; // half the band's width, its middle circle's radius being 1
+
+        // going all the way round comes back to the start upside down: the last ring is the first one reversed
+        int Index(int i, int j) => i == around ? across - j : i * (across + 1) + j;
+        var vertices = new List<V3>();
+        for (var i = 0; i < around; i++)
+            for (var j = 0; j <= across; j++)
+            {
+                var (u, v) = (Math.Tau * i / around, -half + 2 * half * j / across);
+                var ring = 1 + v * Math.Cos(u / 2);
+                vertices.Add(new V3(ring * Math.Cos(u), ring * Math.Sin(u), v * Math.Sin(u / 2)));
+            }
+
+        var scale = 1 / vertices.Max(v => v.Length);
+        var scaled = vertices.Select(v => v * scale).ToList();
+        var faces = new List<DieFace>();
+        for (var i = 0; i < around; i++)
+            for (var j = 0; j < across; j++)
+            {
+                int[] corners = [Index(i, j), Index(i + 1, j), Index(i + 1, j + 1), Index(i, j + 1)];
+                var normal = (scaled[corners[1]] - scaled[corners[0]]).Cross(scaled[corners[3]] - scaled[corners[0]]).Normalized;
+                var face = Face(corners, 0, normal, scaled);
+                if (i % (around / ones) == 0)
+                {
+                    var acrossBand = (scaled[corners[3]] - scaled[corners[0]] + scaled[corners[2]] - scaled[corners[1]]) * 0.5;
+                    face = face with { Label = 1, Up = acrossBand.Normalized, Size = acrossBand.Length * 0.4 };
+                }
+                faces.Add(face);
+            }
+        return new DieShape(1, scaled, faces, isSurface: true);
+    }
+
+
+
     // the face a plane makes: a big square on it, cut down by every other plane
     private static List<V3> FacePolygon(List<(V3 Normal, double Distance, bool Numbered)> planes, int index)
     {
@@ -300,10 +344,11 @@ public sealed class DieShape
 
 
     // numbers for the numbered faces, in turn: each with the face most opposite it (if one's really opposite) getting
-    // sides + 1 minus it, like real dice; the rest just in turn. 0 for faces without one
+    // sides + 1 minus it, like real dice; the rest just in turn (a d0's both 1, shown as its sad face). 0 for faces without one
     private static int[] Labels(List<(bool Numbered, V3 Normal)> faces, int sides)
     {
         var labels = new int[faces.Count];
+        if (sides == 0) return [.. faces.Select(f => f.Numbered ? 1 : 0)];
         var (low, high) = (1, sides);
         for (var i = 0; i < faces.Count; i++)
         {
@@ -377,13 +422,23 @@ public static class DiceNumbers
 
 
 
+    // whether a landed die's number is drawn big on it: one whose number is underneath (a d4's), a many-sided one's
+    // (small faces), a d1's (its strip has no number on it)
+    public static bool IsBig(bool underneath, int sides) => underneath || sides == 1 || sides > BigAbove;
+
+
+
     // the number a face shows on a die whose shown and result numbers swap places (a roll lands where the physics put
     // it, then shows the number picked fairly)
     public static int Swapped(int label, int shown, int result) => label == shown ? result : label == result ? shown : label;
 
 
 
-    public static string Text(int label, int sides) => sides >= 9 && label is 6 or 9 ? $"{label}." : label.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    public const string SadFace = "☹"; // a d0's sides (it always rolls 0)
+
+
+
+    public static string Text(int label, int sides) => sides == 0 ? SadFace : sides >= 9 && label is 6 or 9 ? $"{label}." : label.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
 
 

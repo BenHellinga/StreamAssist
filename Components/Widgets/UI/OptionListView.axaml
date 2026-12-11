@@ -6,7 +6,7 @@
              xmlns:ui="using:StreamAssist.Components.Widgets.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- a widget's options: text | weight | colour (the swatch opens the palette and a hex box) | drag handle; the empty
+    <!-- a widget's options: text | label (written on it instead of the text, e.g. "?") | weight | colour (the swatch opens the palette and a hex box) | drag handle; the empty
          last row adds one. Dropping a row's handle on another row moves it before that one (the line above it lights
          up). Scrolls inside the box once it's taller than WidgetListMaxHeight -->
 
@@ -28,15 +28,18 @@
                         <Grid ColumnSpacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="OptionText"/>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="OptionLabel"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBox Grid.Column="0" Text="{Binding Text}" Classes.New="{Binding !HasText}" PlaceholderText="{Binding Placeholder}" HorizontalAlignment="Left"
                                      MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-                            <TextBox Grid.Column="1" Classes="Commit" Text="{Binding WeightInput}" IsVisible="{Binding HasText}"
+                            <TextBox Grid.Column="1" Text="{Binding LabelInput}" PlaceholderText="Label" IsVisible="{Binding HasText}" HorizontalAlignment="Left"
                                      MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-                            <Button Grid.Column="2" Classes="Square Medium" IsVisible="{Binding HasText}">
+                            <TextBox Grid.Column="2" Classes="Commit" Text="{Binding WeightInput}" IsVisible="{Binding HasText}"
+                                     MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                            <Button Grid.Column="3" Classes="Square Medium" IsVisible="{Binding HasText}">
                                 <Border Background="{Binding ColorBrush}" Width="{DynamicResource SmallButtonSize}" Height="{DynamicResource SmallButtonSize}"
                                         CornerRadius="{s:Gap Corners}"/>
                                 <Button.Flyout>
@@ -65,7 +68,7 @@
                             </Button>
 
                             <!-- the drag handle, like a block's -->
-                            <Border Grid.Column="3" Classes="Panel Draggable" IsVisible="{Binding HasText}" VerticalAlignment="Center"
+                            <Border Grid.Column="4" Classes="Panel Draggable" IsVisible="{Binding HasText}" VerticalAlignment="Center"
                                     Width="{DynamicResource SmallButtonSize}" Height="{DynamicResource SmallButtonSize}"
                                     PointerPressed="OnHandlePointerPressed">
                                 <TextBlock Text="⠿" HorizontalAlignment="Center"/>

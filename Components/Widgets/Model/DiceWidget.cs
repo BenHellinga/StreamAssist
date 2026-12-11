@@ -120,7 +120,7 @@ public sealed class DiceMotion
                 values.CopyTo(path, s * DieRoll.Stride);
             }
 
-            var result = random.Next(1, dice[d].Sides + 1);
+            var result = dice[d].Sides == 0 ? 0 : random.Next(1, dice[d].Sides + 1); // a d0 is always 0
             rolls.Add(new DieRoll(die.Shape, result, die.Face.Label, !die.Top, dice[d].Color, dice[d].NumberColor, path));
         }
 
@@ -283,7 +283,7 @@ public sealed class DiceWidget : QueueWidget
     private List<DieData> JsonDice
     {
         get => _dice;
-        set => _dice = value is { Count: > 0 and <= Die.MaxDice } && value.All(d => d.Sides is >= 2 and <= Die.MaxSides) ? value : DefaultDice();
+        set => _dice = value is { Count: > 0 and <= Die.MaxDice } && value.All(d => d.Sides is >= 0 and <= Die.MaxSides) ? value : DefaultDice();
     }
 
     [JsonInclude] [JsonPropertyName("rollSeconds")]
@@ -403,7 +403,7 @@ public sealed class DiceWidget : QueueWidget
         {
             if (dice.Count == 0) return "no dice given";
             if (dice.Count > Die.MaxDice) return $"more than {Die.MaxDice} dice";
-            if (dice.FirstOrDefault(d => d.Sides is < 2 or > Die.MaxSides) is { } bad) return $"a die with {bad.Sides} sides (dice have 2 to {Die.MaxSides})";
+            if (dice.FirstOrDefault(d => d.Sides is < 0 or > Die.MaxSides) is { } bad) return $"a die with {bad.Sides} sides (dice have 0 to {Die.MaxSides})";
             if (dice.FirstOrDefault(d => !IsColorOrEmpty(d.Color) || !IsColorOrEmpty(d.NumberColor)) is { } colored)
                 return $"'{(IsColorOrEmpty(colored.Color) ? colored.NumberColor : colored.Color)}' isn't a colour like #FFFFFF";
         }
@@ -476,7 +476,7 @@ public sealed class DiceWidget : QueueWidget
             var poses = motion.Dice.Select((d, i) =>
             {
                 var (x, y, h) = motion.PositionAt(i, t);
-                return new DiePose(d.Shape, d.Result, d.Shown, d.ShowBig || d.Shape.Sides > DiceNumbers.BigAbove, ColorOf(d.Color, run.Color),
+                return new DiePose(d.Shape, d.Result, d.Shown, DiceNumbers.IsBig(d.ShowBig, d.Shape.Sides), ColorOf(d.Color, run.Color),
                     ColorOf(d.NumberColor, run.NumberColor), x, y, h, motion.OrientationAt(i, t));
             }).OrderBy(p => p.H).ToList();
             var landed = run.Landed; // the WidgetManager lands it when its time is up
@@ -497,9 +497,19 @@ public sealed class DiceWidget : QueueWidget
             var inRow = Math.Min(perRow, count - row * perRow);
             var x = _boardWidth / 2.0 + (col - (inRow - 1) / 2.0) * _dieSize * 1.15;
             var y = _boardHeight / 2.0 + (row - (rows - 1) / 2.0) * _dieSize * 1.15;
-            return new DiePose(shape, d.Sides, d.Sides, false, ColorOf(d.Color, _color), ColorOf(d.NumberColor, _numberColor), x, y, 0, DieShape.Resting(shape.FaceOf(d.Sides), 0));
+            return new DiePose(shape, d.Sides, d.Sides, false, ColorOf(d.Color, _color), ColorOf(d.NumberColor, _numberColor), x, y, 0, RestingTurn(shape));
         }).ToList();
         return new DiceFrame(_boardWidth, _boardHeight, _dieSize, resting, false, null, 1);
+    }
+
+
+
+    // a resting die shows its highest face (a d0 its sad one); a d1's strip is tipped back so its twist shows
+    private static Mat3 RestingTurn(DieShape shape)
+    {
+        if (!shape.IsSurface) return DieShape.Resting(shape.FaceOf(Math.Max(1, shape.Sides)), 0);
+        var (c, s) = (Math.Cos(0.9), Math.Sin(0.9));
+        return new Mat3(1, 0, 0, 0, c, -s, 0, s, c);
     }
 
 

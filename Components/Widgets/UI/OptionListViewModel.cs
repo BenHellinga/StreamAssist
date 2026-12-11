@@ -116,7 +116,8 @@ public sealed class OptionListViewModel : ViewModelBase, IDroppable
 
 
 
-// one option's row: its text (typing in the empty last row adds an option, emptying one removes it), its weight, its
+// one option's row: its text (typing in the empty last row adds an option, emptying one removes it), its label (written
+// on it instead of its text), its weight, its
 // colour (the swatch opens the palette and a hex box) and its drag handle. A typed weight applies when its box is left,
 // a colour as soon as it's a whole one
 public sealed partial class OptionRowViewModel : ViewModelBase, ICommitOnLeave, IDraggable
@@ -129,6 +130,7 @@ public sealed partial class OptionRowViewModel : ViewModelBase, ICommitOnLeave, 
     private readonly WidgetOption _option;
 
     [ObservableProperty] private string _text;
+    [ObservableProperty] private string _labelInput;
     [ObservableProperty] private string _weightInput;
     [ObservableProperty] private string _colorInput;
     [ObservableProperty] private IBrush _colorBrush;
@@ -158,6 +160,7 @@ public sealed partial class OptionRowViewModel : ViewModelBase, ICommitOnLeave, 
         Palette = WidgetOptionList.Palette.Select(hex => new ColorChoice(hex, PickColor)).ToList();
 
         _text = "";
+        _labelInput = "";
         _weightInput = "";
         _colorInput = "";
         _colorBrush = Brushes.Transparent;
@@ -174,6 +177,10 @@ public sealed partial class OptionRowViewModel : ViewModelBase, ICommitOnLeave, 
 
     // typing goes straight to the list (the empty last row filling in adds an option)
     partial void OnTextChanged(string value) => _list.SetText(_option, value ?? "");
+
+
+
+    partial void OnLabelInputChanged(string value) => _list.SetLabel(_option, value ?? "");
 
 
 
@@ -212,6 +219,7 @@ public sealed partial class OptionRowViewModel : ViewModelBase, ICommitOnLeave, 
     private void Show()
     {
         if (Text != _option.Text) Text = _option.Text;
+        if (LabelInput.Trim() != _option.Label) LabelInput = _option.Label;
         WeightInput = Format(_option.Weight);
         ColorInput = _option.Color;
         ColorBrush = Color.TryParse(_option.Color, out var color) ? new SolidColorBrush(color) : Brushes.Transparent;

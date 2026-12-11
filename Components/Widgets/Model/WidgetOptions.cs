@@ -10,16 +10,18 @@ namespace StreamAssist.Components.Widgets.Model;
 
 
 
-// one option of a widget's list (a wheel's slice, a plinko board's bucket): its text, colour (#RRGGBB) and weight (twice
-// as heavy is twice as wide). The list is a growing list: the empty last row is where a new one is typed, emptying
+// one option of a widget's list (a wheel's slice, a plinko board's bucket): its text (what it wins), label (what's
+// written on it instead, e.g. "?"; empty: its text), colour (#RRGGBB) and weight (twice as heavy is twice as wide). The list is a growing list: the empty last row is where a new one is typed, emptying
 // one's text removes it
 public sealed class WidgetOption : IDisposable
 {
     private string _text = "";
+    private string _label = "";
     private string _color = "";
     private double _weight = 1;
 
     public string Text => _text;
+    public string Label => _label;
     public string Color => _color;
     public double Weight => _weight;
     public bool IsEmpty => _text == "";
@@ -32,6 +34,15 @@ public sealed class WidgetOption : IDisposable
     {
         if (text == _text) return;
         _text = text;
+        Changed?.Invoke();
+    }
+
+
+
+    public void SetLabel(string label)
+    {
+        if (label == _label) return;
+        _label = label;
         Changed?.Invoke();
     }
 
@@ -64,6 +75,7 @@ public sealed class WidgetOption : IDisposable
 public sealed class WidgetOptionData
 {
     [JsonPropertyName("text")] public string Text { get; set; } = "";
+    [JsonPropertyName("label")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public string? Label { get; set; }
     [JsonPropertyName("color")] public string Color { get; set; } = "";
     [JsonPropertyName("weight")] public double Weight { get; set; } = 1;
 }
@@ -138,7 +150,7 @@ public sealed class WidgetOptionList : IDisposable
 
     // a new option (the empty row filled in); one with that text already is left as it is. color empty picks the next
     // one from the palette
-    public bool TryAdd(string text, double weight = 1, string color = "")
+    public bool TryAdd(string text, double weight = 1, string color = "", string label = "")
     {
         var trimmed = text.Trim();
         if (trimmed == "")
@@ -163,6 +175,7 @@ public sealed class WidgetOptionList : IDisposable
         if (Find(trimmed) != null) return true;
 
         var row = _options.Items[^1];
+        row.SetLabel(label.Trim());
         row.SetColor(parsed);
         row.SetWeight(weight);
         row.SetText(trimmed); // the row is filled now: the growing list adds the next empty one
@@ -220,6 +233,11 @@ public sealed class WidgetOptionList : IDisposable
 
 
 
+    // what's written on it instead of its text (empty: its text)
+    public void SetLabel(WidgetOption option, string label) => option.SetLabel(label.Trim());
+
+
+
     // typing in a row's box (the empty row's text adds an option, emptying one removes it)
     public void SetText(WidgetOption option, string text) => option.SetText(text.Trim() == "" ? "" : text);
 
@@ -251,7 +269,7 @@ public sealed class WidgetOptionList : IDisposable
         var kept = options.Where(o => seen.Add(o.Text.Trim())).ToList();
         LoadData(kept.Select((o, i) => new WidgetOptionData
         {
-            Text = o.Text.Trim(), Weight = o.Weight, Color = o.Color.Trim() == "" ? Palette[i % Palette.Count] : o.Color,
+            Text = o.Text.Trim(), Label = o.Label, Weight = o.Weight, Color = o.Color.Trim() == "" ? Palette[i % Palette.Count] : o.Color,
         }).ToList());
         PrepareEmptyRow();
     }
@@ -278,13 +296,14 @@ public sealed class WidgetOptionList : IDisposable
 
 
     public List<WidgetOptionData> GetData() =>
-        _options.NonEmptyItems.Select(o => new WidgetOptionData { Text = o.Text, Color = o.Color, Weight = o.Weight }).ToList();
+        _options.NonEmptyItems.Select(o => new WidgetOptionData { Text = o.Text, Label = o.Label == "" ? null : o.Label, Color = o.Color, Weight = o.Weight }).ToList();
 
 
 
     public void LoadData(List<WidgetOptionData>? data) => _options.Load((data ?? []).Select(item =>
     {
         var option = new WidgetOption();
+        option.SetLabel(item.Label?.Trim() ?? "");
         option.SetColor(ParseColor(item.Color) ?? Palette[0]);
         option.SetWeight(item.Weight is > 0 and <= MaxWeight ? item.Weight : 1);
         option.SetText(item.Text.Trim());

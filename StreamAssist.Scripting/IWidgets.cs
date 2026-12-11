@@ -203,8 +203,8 @@ public enum RunOutcome
 
 
 
-/// <summary>A wheel option or plinko bucket: its text, weight (how likely, how wide) and colour (#FF8800, empty: the next one). A plain string works too.</summary>
-public sealed record Choice(string Text, double Weight = 1, string Color = "")
+/// <summary>A wheel option or plinko bucket: its text (what it wins), weight (how likely, how wide), colour (#FF8800, empty: the next one) and label (what's written on it instead of its text, e.g. <c>"?"</c>; empty: its text). A plain string works too.</summary>
+public sealed record Choice(string Text, double Weight = 1, string Color = "", string Label = "")
 {
     public static implicit operator Choice(string text) => new(text);
 }
@@ -295,7 +295,7 @@ public sealed record PlinkoResult(RunOutcome Outcome, IReadOnlyList<string> Buck
 
 
 /// <summary>
-/// One die: how many sides (2 to <see cref="MaxSides"/>, each a real face of its shape: a coin, a prism, the usual
+/// One die: how many sides (0 to <see cref="MaxSides"/>, each a real face of its shape: a d0 is a coin with a sad face that always rolls 0, a d1 a Möbius strip that always rolls 1, a coin, a prism, the usual
 /// d4-d20, d10-style dice up to d24, then rounder and rounder ones) and its colours (like #FF8800; empty: the widget's).
 /// A plain number works too, e.g. <c>[6, 6, 20]</c>.
 /// </summary>
@@ -323,7 +323,7 @@ public sealed record Die(int Sides, string Color = "", string NumberColor = "")
             if (at < 0 || (at > 0 && !int.TryParse(part[..at], out count)) || !int.TryParse(part[(at + 1)..], out var sides))
                 throw new StreamAssistException($"'{part}' isn't dice like 2d6");
             if (count < 1) throw new StreamAssistException($"'{part}' has no dice");
-            if (sides < 2 || sides > MaxSides) throw new StreamAssistException($"'{part}': dice have 2 to {MaxSides} sides");
+            if (sides < 0 || sides > MaxSides) throw new StreamAssistException($"'{part}': dice have 0 to {MaxSides} sides");
             if (dice.Count + count > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
             for (var i = 0; i < count; i++) dice.Add(new Die(sides));
         }
