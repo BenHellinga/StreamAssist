@@ -551,8 +551,180 @@ function shade(hex, k) {
   const n = parseInt(hex.slice(1), 16), c = v => Math.max(0, Math.min(255, Math.round(v * k)));
   return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`;
 }
-const dieText = (label, sides) => sides === 0 ? "☹" : sides >= 9 && (label === 6 || label === 9) ? `${label}.` : `${label}`;
+const holes = document.createElement("canvas"), holesCtx = holes.getContext("2d"); // the negative dice's layer
+const dieText = (label, sides) => sides >= 9 && (label === 6 || label === 9) ? `${label}.` : `${label}`;
 const dieTextSize = text => { const n = text.replace(/\.$/, "").length; return n === 1 ? 1.25 : n === 2 ? 0.95 : 0.7; };
+
+// one die where it is (ctx: the canvas or the negative dice's layer)
+function drawDie(ctx, { d, x, y, h: up, turn }, landed) {
+  const shape = roll.shapes[d.shape];
+  const r = roll.dieSize / 2 * (1 + 0.3 * up);
+  const at = shape.vertices.map(v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; }); // each corner once
+  const on = v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; };
+  const faceText = label => d.texts[label] ?? dieText(label, d.shape); // what a face says (only changed ones are sent)
+
+  if (shape.glyph) {
+    // a d0: just its 0 in the number colour, about as big as a coin's number, turned with its puck (which isn't drawn)
+    const a = apply(turn, [1, 0, 0]), size = r * 0.6;
+    ctx.save();
+    ctx.translate(x, y); ctx.rotate(Math.atan2(a[1], a[0]));
+    ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, size * 0.08); ctx.strokeStyle = shade(d.numberColor, 0.35);
+    ctx.strokeText(shape.glyph, 0, 0);
+    ctx.fillStyle = d.numberColor; ctx.fillText(shape.glyph, 0, 0);
+    ctx.restore();
+  } else if (shape.mesh) {
+    // a die that isn't convex (a d0's 0, a d1's strip): its faces towards the viewer, the farthest first, so near parts
+    // cover far ones; each edged in its own colour so the seams between faces don't show. Its numbers are drawn just
+    // after the faces around them
+    const faces = shape.faces.map(face => ({ face, z: apply(turn, face.center)[2], n: apply(turn, face.normal) })).filter(f => f.n[2] > 1e-3);
+    const order = [...faces, ...faces.filter(f => f.face.label > 0 && f.n[2] >= 0.3).map(f => ({ ...f, one: true, z: f.z + 0.12 }))].sort((p, q) => p.z - q.z);
+    ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.02); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const { face, n, one } of order) {
+      if (one) {
+        const text = faceText(face.label), size = face.size * r * dieTextSize(text);
+        if (size < 6) continue;
+        const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
+        ctx.save();
+        ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
+        ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillStyle = d.numberColor; ctx.fillText(text, 0, 0);
+        ctx.restore();
+        continue;
+      }
+      ctx.beginPath();
+      face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+      ctx.closePath();
+      ctx.fillStyle = ctx.strokeStyle = shade(d.color, 0.5 + 0.5 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
+      ctx.fill(); ctx.stroke();
+    }
+  } else {
+    // the faces towards the viewer, one path per shade (a many-sided die has hundreds: drawn one by one, they lag). A
+    // coin's rim is edged in its own colour, so it reads as one smooth curve
+    const shades = new Map(), labels = [];
+    for (const face of shape.faces) {
+      const n = apply(turn, face.normal);
+      if (n[2] <= 1e-3) continue;
+      const level = Math.round(32 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
+      const key = shape.smooth && face.label === 0 ? -1 - level : level;
+      if (!shades.has(key)) shades.set(key, new Path2D());
+      const path = shades.get(key);
+      face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) path.moveTo(px, py); else path.lineTo(px, py); });
+      path.closePath();
+      if (face.label > 0 && n[2] >= 0.3) labels.push(face);
+    }
+    ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.03);
+    for (const [key, path] of [...shades].sort((p, q) => p[0] - q[0])) { // the rim first, the faces' edges over it
+      const fill = shade(d.color, 0.5 + 0.5 * (key < 0 ? -1 - key : key) / 32);
+      ctx.fillStyle = fill; ctx.strokeStyle = key < 0 ? fill : shade(d.color, 0.45);
+      ctx.fill(path); ctx.stroke(path);
+    }
+
+    // their numbers (foreshortened with them), unless too small to read
+    ctx.fillStyle = d.numberColor; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const face of labels) {
+      const text = faceText(face.label);
+      const size = face.size * r * dieTextSize(text);
+      if (size < 6) continue;
+      const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
+      ctx.save();
+      ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
+      ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  // landed: its number big on it (a many-sided die's faces are small; a d4's number is underneath; a decimal one's is
+  // between two)
+  if (landed && d.big) {
+    ctx.font = `bold ${r * (d.bigText.length > 3 ? 0.5 : 0.75)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(d.bigText, x, y);
+    ctx.fillStyle = d.numberColor; ctx.fillText(d.bigText, x, y);
+  }
+}
+
+// a complex die where it is (the same maths as Duoprism in the app): the real shape (x-y) times the imaginary one
+// (z-w), tumbled through 4D, seen in perspective along w, turned about the view's up and tipped towards the viewer;
+// drawn as its edges (one path per colour and depth band, far ones faint), the faces each part landed on filled in once
+// it has, each edge's number at its face, and its number big once it's landed
+const duoprism = { distance: 2.8, pitch: 0.45, scale: 0.75, offset: 0.45, planes: [[0, 2], [0, 3], [1, 2], [1, 3]], bands: 6 };
+function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t }, landed) {
+  const c = d.complex, p = c.real.corners.length, q = c.imaginary.corners.length, tau = Math.PI * 2, base = ctx.globalAlpha;
+  const turned = ([x, y], a) => [Math.cos(a) * x - Math.sin(a) * y, Math.sin(a) * x + Math.cos(a) * y];
+  const middle = (part, e) => { const a = part.corners[e], b = part.corners[(e + 1) % part.corners.length]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+  const r = roll.dieSize / 2 * (1 + 0.3 * up), unit = r * duoprism.scale;
+  const turns = duoprism.planes.map(([a, b], i) => [a, b, Math.cos(tau * c.tumbles[i] * turn), Math.sin(tau * c.tumbles[i] * turn)]);
+  const yaw = c.yaw + c.spin * (1 - turn), cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(duoprism.pitch), sp = Math.sin(duoprism.pitch);
+  const at = v => {
+    for (const [a, b, co, si] of turns) { const va = v[a], vb = v[b]; v[a] = co * va - si * vb; v[b] = si * va + co * vb; }
+    const near = duoprism.distance / (duoprism.distance - v[3]);
+    let px = v[0] * near, py = v[1] * near, pz = v[2] * near;
+    [px, pz] = [cy * px + sy * pz, -sy * px + cy * pz];
+    [py, pz] = [cp * py - sp * pz, sp * py + cp * pz];
+    return { X: x + px * unit, Y: y - py * unit, depth: pz, near };
+  };
+  const corners = [];
+  for (let j = 0; j < p; j++) for (let k = 0; k < q; k++) corners.push(at([...turned(c.real.corners[j], alpha), ...turned(c.imaginary.corners[k], beta)]));
+  const corner = (j, k) => corners[(j % p) * q + (k % q)];
+  let lo = Infinity, hi = -Infinity;
+  for (const s of corners) { lo = Math.min(lo, s.depth); hi = Math.max(hi, s.depth); }
+  const depthOf = z => (z - lo) / Math.max(1e-6, hi - lo); // 0 farthest, 1 nearest
+
+  // the faces each part landed on: a real face is the imaginary polygon at both ends of its edge, and the other way round
+  const fill = (points, color) => {
+    ctx.beginPath();
+    points.forEach((s, i) => i ? ctx.lineTo(s.X, s.Y) : ctx.moveTo(s.X, s.Y));
+    ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+  };
+  ctx.globalAlpha = base * 0.28;
+  if (landed || t >= c.real.settleMs)
+    for (const j of [c.real.landed, c.real.landed + 1]) fill([...Array(q).keys()].map(k => corner(j, k)), d.color);
+  if (landed || t >= c.imaginary.settleMs)
+    for (const k of [c.imaginary.landed, c.imaginary.landed + 1]) fill([...Array(p).keys()].map(j => corner(j, k)), c.color);
+
+  // its edges: the real polygon's in its colour, the imaginary one's in theirs
+  const paths = [...Array(duoprism.bands * 2)].map(() => new Path2D());
+  const band = (a, b) => Math.min(duoprism.bands - 1, Math.floor(depthOf((a.depth + b.depth) / 2) * duoprism.bands));
+  for (let j = 0; j < p; j++) for (let k = 0; k < q; k++) {
+    const s = corner(j, k), real = corner(j + 1, k), other = corner(j, k + 1);
+    const pr = paths[band(s, real) * 2], po = paths[band(s, other) * 2 + 1];
+    pr.moveTo(s.X, s.Y); pr.lineTo(real.X, real.Y);
+    po.moveTo(s.X, s.Y); po.lineTo(other.X, other.Y);
+  }
+  ctx.lineCap = "round";
+  paths.forEach((path, i) => {
+    const near = (Math.floor(i / 2) + 0.5) / duoprism.bands;
+    ctx.globalAlpha = base * (0.3 + 0.7 * near);
+    ctx.strokeStyle = i % 2 ? c.color : d.color;
+    ctx.lineWidth = Math.max(1, r * 0.035 * (0.7 + 0.6 * near));
+    ctx.stroke(path);
+  });
+
+  // each face's number (unless too small to read), far ones first
+  const ox = duoprism.offset * Math.cos(alpha), oy = duoprism.offset * Math.sin(alpha);
+  const numbers = [
+    ...c.real.numbers.map((text, e) => text && [at([...turned(middle(c.real, e), alpha), 0, 0]), text, d.color]),
+    ...c.imaginary.numbers.map((text, e) => text && [at([ox, oy, ...turned(middle(c.imaginary, e), beta)]), text + "i", c.color]),
+  ].filter(n => n).sort((m, n) => m[0].depth - n[0].depth);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+  for (const [s, text, color] of numbers) {
+    const size = unit * (0.17 + 0.13 * s.near);
+    if (size < 6) continue;
+    ctx.globalAlpha = base * (0.3 + 0.7 * depthOf(s.depth));
+    ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
+    ctx.lineWidth = Math.max(1, size * 0.2); ctx.strokeStyle = color; ctx.strokeText(text, s.X, s.Y);
+    ctx.fillStyle = d.numberColor; ctx.fillText(text, s.X, s.Y);
+  }
+  ctx.globalAlpha = base;
+
+  if (landed && d.big) {
+    ctx.font = `bold ${r * (d.bigText.length > 3 ? 0.5 : 0.75)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(d.bigText, x, y);
+    ctx.fillStyle = d.numberColor; ctx.fillText(d.bigText, x, y);
+  }
+}
 
 // draws the roll where it is now; gives whether it still moves (false once it's faded out, or while paused)
 function drawDice(now) {
@@ -576,95 +748,32 @@ function drawDice(now) {
   const landed = t >= roll.lengthMs;
   ctx.globalAlpha = landed ? Math.max(0, Math.min(1, (end - t) / 400)) : 1;
 
-  // each die where it is: between its two path samples (x, y, height, then its turn as a quaternion w, x, y, z)
+  // each die where it is: between its two path samples (x, y, height, then its turn as a quaternion w, x, y, z; a
+  // complex die's: its real polygon's turn, its imaginary one's, how far through its tumble)
   const dice = roll.dice.map(d => {
     const count = d.path.length / 7;
     const at = Math.max(0, Math.min(count - 1, t / roll.sampleMs));
     const i = Math.min(Math.floor(at), Math.max(0, count - 2)), f = count < 2 ? 0 : at - i;
     const p = k => count < 2 ? d.path[k] : d.path[i * 7 + k] + (d.path[(i + 1) * 7 + k] - d.path[i * 7 + k]) * f;
-    return { d, x: p(0), y: p(1), h: p(2), turn: quatMatrix([p(3), p(4), p(5), p(6)]) };
+    return d.complex ? { d, x: p(0), y: p(1), h: p(2), tumble: [p(3), p(4), p(5)], t }
+      : { d, x: p(0), y: p(1), h: p(2), turn: quatMatrix([p(3), p(4), p(5), p(6)]) };
   }).sort((a, b) => a.h - b.h);
 
-  ctx.fillStyle = "rgba(0,0,0,0.35)";
-  for (const { x, y, h: up } of dice) {
-    const r = roll.dieSize / 2;
-    ctx.beginPath(); ctx.arc(x + up * r * 0.3, y + up * r * 0.5, r * 0.8, 0, Math.PI * 2); ctx.fill();
-  }
-
-  for (const { d, x, y, h: up, turn } of dice) {
-    const shape = roll.shapes[d.sides];
-    const r = roll.dieSize / 2 * (1 + 0.3 * up);
-    const at = shape.vertices.map(v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; }); // each corner once
-    const on = v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; };
-
-    if (shape.surface) {
-      // a surface (a d1's Möbius strip): both sides of a face show, so every face is drawn, the farthest first, lit on
-      // whichever side faces the viewer; each edged in its own colour so the seams between faces don't show. Its 1s are
-      // drawn just after the faces around them (so the band's near parts still cover them), read from either side
-      const faces = shape.faces.map(face => ({ face, z: apply(turn, face.center)[2], n: apply(turn, face.normal) }));
-      const order = [...faces, ...faces.filter(f => f.face.label > 0).map(f => ({ ...f, one: true, z: f.z + 0.12 }))].sort((p, q) => p.z - q.z);
-      ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.02); ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      for (const { face, n, one } of order) {
-        const side = n[2] < 0 ? -1 : 1;
-        if (one) {
-          const size = face.size * r * dieTextSize("1");
-          if (size < 6) continue;
-          const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
-          ctx.save();
-          ctx.transform(side * rt[0], side * rt[1], -u[0], -u[1], cx, cy); // from behind, its right is the other way
-          ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
-          ctx.fillStyle = d.numberColor; ctx.fillText("1", 0, 0);
-          ctx.restore();
-          continue;
-        }
-        const lit = Math.max(0, side * (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
-        ctx.beginPath();
-        face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
-        ctx.closePath();
-        ctx.fillStyle = ctx.strokeStyle = shade(d.color, 0.5 + 0.5 * lit);
-        ctx.fill(); ctx.stroke();
-      }
-    } else {
-      // the faces towards the viewer, one path per shade (a many-sided die has hundreds: drawn one by one, they lag)
-      const shades = new Map(), labels = [];
-      for (const face of shape.faces) {
-        const n = apply(turn, face.normal);
-        if (n[2] <= 1e-3) continue;
-        const level = Math.round(32 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
-        if (!shades.has(level)) shades.set(level, new Path2D());
-        const path = shades.get(level);
-        face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) path.moveTo(px, py); else path.lineTo(px, py); });
-        path.closePath();
-        if (face.label > 0 && n[2] >= 0.3) labels.push(face);
-      }
-      ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.03); ctx.strokeStyle = shade(d.color, 0.45);
-      for (const [level, path] of shades) {
-        ctx.fillStyle = shade(d.color, 0.5 + 0.5 * level / 32);
-        ctx.fill(path); ctx.stroke(path);
-      }
-
-      // their numbers (foreshortened with them), unless too small to read
-      ctx.fillStyle = d.numberColor; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      for (const face of labels) {
-        const text = dieText(face.label === d.shown ? d.result : face.label === d.result ? d.shown : face.label, d.sides);
-        const size = face.size * r * dieTextSize(text);
-        if (size < 6) continue;
-        const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
-        ctx.save();
-        ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
-        ctx.font = `bold ${size}px "Segoe UI", system-ui, sans-serif`;
-        ctx.fillText(text, 0, 0);
-        ctx.restore();
-      }
-    }
-
-    // landed: its number big on it (a many-sided die's faces are small; a d4's number is underneath)
-    if (landed && d.big) {
-      ctx.font = `bold ${r * 0.75}px "Segoe UI", system-ui, sans-serif`;
-      ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(dieText(d.result, d.sides), x, y);
-      ctx.fillStyle = d.numberColor; ctx.fillText(dieText(d.result, d.sides), x, y);
-    }
+  // the dice, then the negative ones on their own layer, laid over them so that where one covers a normal die both
+  // cancel out (the background shows through), like waves
+  for (const die of dice) if (!die.d.negative) (die.d.complex ? drawComplex : drawDie)(ctx, die, landed);
+  if (dice.some(die => die.d.negative)) {
+    if (holes.width !== canvas.width || holes.height !== canvas.height) { holes.width = canvas.width; holes.height = canvas.height; }
+    holesCtx.setTransform(1, 0, 0, 1, 0, 0);
+    holesCtx.clearRect(0, 0, holes.width, holes.height);
+    holesCtx.setTransform(ctx.getTransform());
+    holesCtx.globalAlpha = 1;
+    for (const die of dice) if (die.d.negative) drawDie(holesCtx, die, landed);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "xor";
+    ctx.drawImage(holes, 0, 0);
+    ctx.restore();
   }
 
   // the total, in the middle: a box like the wheel's winner

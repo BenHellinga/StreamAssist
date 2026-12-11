@@ -12,10 +12,19 @@ namespace StreamAssist.Components.Widgets.Model;
 
 
 
-// one die as it's saved: its sides and its own colours (empty: the widget's)
+// one die as it's saved: its sides (a negative one, e.g. -6, takes away), its decimal places (a decimal die, e.g. 5.5
+// with 1, rolls 1 to 5.5 in tenths on a d6), its imaginary part's (not 0: a complex die, Sides its real part) and its
+// own colours (empty: the widget's)
 public sealed class DieData
 {
-    [JsonPropertyName("sides")] public int Sides { get; set; } = 6;
+    [JsonPropertyName("sides")] public double Sides { get; set; } = 6;
+    [JsonPropertyName("places")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int Places { get; set; }
+    [JsonPropertyName("imaginary")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public double Imaginary { get; set; }
+    [JsonPropertyName("imaginaryPlaces")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int ImaginaryPlaces { get; set; }
+
+    [JsonIgnore] public bool IsComplex => Imaginary != 0;
+
+    public DieData Copy() => new() { Sides = Sides, Places = Places, Imaginary = Imaginary, ImaginaryPlaces = ImaginaryPlaces, Color = Color, NumberColor = NumberColor };
     [JsonPropertyName("color")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public string Color { get; set; } = "";
     [JsonPropertyName("numberColor")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public string NumberColor { get; set; } = "";
 }
@@ -30,16 +39,51 @@ public sealed record DiceChanges(
 
 
 
-// one die's roll, decided when its roll's turn comes: its number (Result, picked fairly), the number on the face the
-// physics landed it on (Shown: those two numbers swap places on it, so it lands on Result), whether that face is
+// what a die's faces say: its sides as asked for (Sides: 5.5, -6) and decimal places (Places: 1 for 5.5 or 20.0), its
+// number (Result, picked fairly), the face the physics landed it on (Shown) and which numbers trade places so it says
+// Result (Labels: a face's number -> the number it shows; any not in it show their own). A decimal result between two
+// numbers (3.2) has the face it landed on say 3 and the one it leans towards say 4; its faces say whole numbers (a d5.5
+// is a d6). A complex die's (Complex) are its two polygons' instead: Sides, Places and Result are its real part's
+public sealed record DieFaces(double Sides, int Places, double Result, int Shown, IReadOnlyDictionary<int, int> Labels, ComplexFaces? Complex = null)
+{
+    public int ShapeSides => DiceNumbers.ShapeOf(Sides);
+    public bool IsNegative => Complex == null && Sides < 0;
+    public bool IsDecimal => Places > 0;
+    public double Imaginary => Complex?.Imaginary.Result ?? 0;
+
+    // its number big once it's landed (a decimal one's to its places, e.g. 3.20; a negative one's with its sign; a
+    // complex one's both parts, 3 + 2.5i)
+    public string BigText => Complex != null ? Complex.Text
+        : IsDecimal || IsNegative ? DiceNumbers.Format(Result, Places) : DiceNumbers.Text((int)Result, ShapeSides);
+
+    public int LabelOf(int label) => Labels.TryGetValue(label, out var shown) ? shown : label;
+
+    public string TextOf(int label) => DiceNumbers.Text(LabelOf(label), ShapeSides);
+
+
+
+    // faces as a resting die shows them: its highest number on top
+    public static DieFaces Resting(double sides, int places) => new(sides, places, DiceNumbers.ShapeOf(sides), DiceNumbers.ShapeOf(sides), new Dictionary<int, int>());
+}
+
+
+
+// one die's roll, decided when its roll's turn comes: what its faces say (Faces), whether the face it landed on is
 // underneath (ShowBig: a d4's, so its number is drawn big on it once it lands), its colours, and where it is every
-// DiceMotion.SampleSeconds: x, y on the board, how high it's bounced (0 to 1) and its turn (a quaternion: w, x, y, z)
-public sealed record DieRoll(DieShape Shape, int Result, int Shown, bool ShowBig, string Color, string NumberColor, float[] Path)
+// DiceMotion.SampleSeconds: x, y on the board, how high it's bounced (0 to 1) and its turn (a quaternion: w, x, y, z;
+// a complex die's: its real polygon's turn, its imaginary one's, how far through its tumble it is, 0)
+public sealed record DieRoll(DieShape Shape, DieFaces Faces, bool ShowBig, string Color, string NumberColor, float[] Path)
 {
     public const int Stride = 7;
 
-    // the number a face shows on this die (Shown and Result swapped)
-    public int LabelOf(int label) => DiceNumbers.Swapped(label, Shown, Result);
+    public double Result => Faces.Result;
+    public double Imaginary => Faces.Imaginary;
+    public int Shown => Faces.Shown;
+    public int LabelOf(int label) => Faces.LabelOf(label);
+
+    // whether its number is drawn big once it's landed: a decimal one's too (it's balancing between two numbers), and a
+    // complex one's (its numbers are small, and on two faces)
+    public bool IsBig => Faces.Complex != null || DiceNumbers.IsBig(ShowBig, Shape.Sides) || (Faces.IsDecimal && !Shape.LandsAnyway);
 }
 
 
@@ -49,10 +93,14 @@ public sealed class DiceMotion
 {
     public const double SampleSeconds = 1.0 / 40;
 
+
     public IReadOnlyList<DieRoll> Dice { get; }
     public double Seconds { get; }
     public IReadOnlyList<TimeSpan> Hits { get; }
-    public int Total => Dice.Sum(d => d.Result);
+    public double Total => Math.Round(Dice.Sum(d => d.Result), Die.MaxPlaces);
+    public double ImaginaryTotal => Math.Round(Dice.Sum(d => d.Imaginary), Die.MaxPlaces);
+    public bool IsComplex => Dice.Any(d => d.Faces.Complex != null);
+    public string TotalText => IsComplex ? DiceNumbers.Complex(Total, ImaginaryTotal) : DiceNumbers.Format(Total); // "12", "12 + 7i"
 
 
 
@@ -85,13 +133,29 @@ public sealed class DiceMotion
 
 
 
+    // how a complex die is turned that far in
+    public Tumble TumbleAt(int die, double seconds)
+    {
+        var (path, i, f) = At(die, seconds);
+        double Lerp(int k) => path[i * DieRoll.Stride + k] + (path[(i + 1) * DieRoll.Stride + k] - path[i * DieRoll.Stride + k]) * f;
+        var faces = Dice[die].Faces.Complex!;
+        return new Tumble(Lerp(3), Lerp(4), Lerp(5), seconds >= faces.Real.SettleSeconds, seconds >= faces.Imaginary.SettleSeconds);
+    }
+
+
+
     // the dice thrown onto a width x height board (pixels), each size wide, as real dice (DicePhysics), that roll sped
-    // up or slowed down to last seconds; then each one's number picked fairly (every face as likely) and swapped with
-    // the one it physically landed on
-    public static DiceMotion Simulate(IReadOnlyList<(int Sides, string Color, string NumberColor)> dice, double seconds, double width, double height, double size, Random random)
+    // up or slowed down to last seconds; then each one's number picked fairly (every face as likely; a decimal die's
+    // anywhere from 1 to its sides in steps of its places: 20.5 in tenths, 20.05 in hundredths) and swapped with the one
+    // it physically landed on. places: each die's decimal places (none: whole dice). imaginary: each die's imaginary
+    // part (its sides and places; sides 0: not a complex die), a complex die's two polygons rolled on their own (Complex)
+    public static DiceMotion Simulate(IReadOnlyList<(double Sides, string Color, string NumberColor)> dice, double seconds, double width, double height, double size, Random random,
+        IReadOnlyList<int>? places = null, IReadOnlyList<(double Sides, int Places)>? imaginary = null)
     {
         var unit = size / 2; // pixels in a die radius
-        var (simulated, simSeconds, simHits) = DicePhysics.Simulate([.. dice.Select(d => d.Sides)], width / unit, height / unit, random);
+        bool IsComplex(int d) => imaginary != null && imaginary[d].Sides != 0;
+        var (simulated, simSeconds, simHits) = DicePhysics.Simulate([.. dice.Select(d => DiceNumbers.ShapeOf(d.Sides))], width / unit, height / unit, random,
+            [.. dice.Select((d, i) => !IsComplex(i) && d.Sides < 0)], [.. dice.Select((_, i) => IsComplex(i))]);
         var speed = simSeconds / seconds; // physics seconds a second
 
         var samples = (int)Math.Ceiling(seconds / SampleSeconds) + 1;
@@ -113,20 +177,144 @@ public sealed class DiceMotion
                 if (q.Dot(previous) < 0) q = q.Negated; // the same turn either way: kept on the near side, so drawing between samples is smooth
                 previous = q;
 
-                // how high it's bounced: its lowest corner above the table, 4 radii up being as high as it's drawn
+                // how high it's bounced: its lowest corner above the table, 4 radii up being as high as it's drawn (a
+                // complex die is a ball to the physics)
                 var turn = q.ToMat3();
-                var lowest = die.Shape.Vertices.Min(v => turn.Apply(v).Z) + p.Z;
+                var lowest = IsComplex(d) ? p.Z - DicePhysics.ComplexRadius : die.Shape.Vertices.Min(v => turn.Apply(v).Z) + p.Z;
                 float[] values = [(float)(p.X * unit), (float)(p.Y * unit), (float)Math.Clamp(lowest / 4, 0, 1), (float)q.W, (float)q.X, (float)q.Y, (float)q.Z];
                 values.CopyTo(path, s * DieRoll.Stride);
             }
 
-            var result = dice[d].Sides == 0 ? 0 : random.Next(1, dice[d].Sides + 1); // a d0 is always 0
-            rolls.Add(new DieRoll(die.Shape, result, die.Face.Label, !die.Top, dice[d].Color, dice[d].NumberColor, path));
+            var (sides, digits) = (dice[d].Sides, places?[d] ?? 0);
+            if (IsComplex(d))
+            {
+                var complex = Complex(sides, digits, imaginary![d], seconds, samples, random, path);
+                rolls.Add(new DieRoll(die.Shape, complex, true, dice[d].Color, dice[d].NumberColor, path));
+                continue;
+            }
+            var number = Pick(sides, digits, random);
+            var faces = Faces(die, sides, digits, number, random, path, samples);
+            rolls.Add(new DieRoll(die.Shape, faces, !die.Top, dice[d].Color, dice[d].NumberColor, path));
         }
 
         var hits = simHits.Select(t => TimeSpan.FromSeconds(Math.Min(t / speed, seconds))).Order().ToList();
         return new DiceMotion(rolls, seconds, hits);
     }
+
+
+
+    // a number from 1 to sides (either way, its sign left off), every one places apart as likely (a d0's is always 0)
+    private static double Pick(double sides, int places, Random random)
+    {
+        var top = Math.Abs(sides);
+        var step = Math.Pow(10, -places);
+        return top < 1 ? 0 : Math.Round(1 + random.Next((int)Math.Round((top - 1) / step) + 1) * step, places);
+    }
+
+
+
+    // a complex die's faces: each part's flat die rolled along its own line (Polygon.Roll) and slowed or sped up to
+    // settle at its own moment in the roll (at 70 to 95% of it), its number picked fairly and its edges relabelled so the
+    // one it landed on says it (tipped towards the next for a decimal one), the whole 4D shape tumbling until both have
+    // settled. Written into its path: each sample's real and imaginary turn and how far through its tumble it is
+    private static DieFaces Complex(double sides, int places, (double Sides, int Places) imaginary, double seconds, int samples, Random random, float[] path)
+    {
+        (DicePart Part, double[] Turns) Roll(double partSides, int partPlaces)
+        {
+            var shape = PolygonShape.For(DiceNumbers.ShapeOf(partSides));
+            var (turns, landed) = Polygon.Roll(shape, random);
+            var settle = seconds * (0.7 + random.NextDouble() * 0.25);
+            var number = Pick(partSides, partPlaces, random);
+            return (Polygon.Part(shape, partSides, partPlaces, partSides < 0 ? -number : number, landed, settle), turns);
+        }
+
+        var (real, realTurns) = Roll(sides, places);
+        var (other, otherTurns) = Roll(imaginary.Sides, imaginary.Places);
+        var tumbles = Enumerable.Range(0, 4).Select(_ => random.Next(-2, 3) is var n && n != 0 ? n : 1).ToList();
+        var faces = new ComplexFaces(real, other, tumbles, 0.5 + (random.NextDouble() - 0.5) * 0.8, (random.NextDouble() - 0.5) * 8);
+
+        static double TurnAt(DicePart part, double[] turns, double t)
+        {
+            var at = Math.Min(t, part.SettleSeconds) / part.SettleSeconds * (turns.Length - 1);
+            var i = Math.Min((int)at, turns.Length - 2);
+            return turns[i] + (turns[i + 1] - turns[i]) * (at - i) + part.Lean;
+        }
+
+        for (var s = 0; s < samples; s++)
+        {
+            var t = Math.Min(s * SampleSeconds, seconds);
+            float[] values = [(float)TurnAt(real, realTurns, t), (float)TurnAt(other, otherTurns, t), (float)Duoprism.Ease(t / faces.TumbleSeconds), 0];
+            values.CopyTo(path, s * DieRoll.Stride + 3);
+        }
+        return new DieFaces(sides, places, real.Result, 0, new Dictionary<int, int>(), faces);
+    }
+
+
+
+    // what a die's faces say so it lands on number (its sides' sign added): the face it landed on trades numbers with it.
+    // A number between two (3.2) has it balancing on the edge between them (defying gravity): the face it landed on says
+    // the lower (3), the nearest numbered face to it says the higher (4), and it tips that way, as far as the number is
+    // between them, the whole roll (Lean)
+    private static DieFaces Faces(SimulatedDie die, double sides, int places, double number, Random random, float[] path, int samples)
+    {
+        var labels = new Dictionary<int, int>();
+        var result = sides < 0 ? -number : number;
+        if (die.Shape.LandsAnyway) return new DieFaces(sides, places, result, die.Face.Label, labels); // a d0's 0, a d1's strip: no numbers to move
+
+        int Get(int label) => labels.TryGetValue(label, out var shown) ? shown : label;
+        void Trade(int a, int b) => (labels[a], labels[b]) = (Get(b), Get(a));
+        int Saying(int shown) => labels.FirstOrDefault(p => p.Value == shown) is { Key: > 0 } found ? found.Key : shown;
+
+        var low = (int)Math.Floor(number + 1e-9);
+        var high = low + 1;
+        var share = high <= die.Shape.Sides ? number - low : 0; // 5.5 is half way from 5 to 6
+
+        if (share < 1e-9) // on a face: the one it landed on says it
+        {
+            Trade(die.Face.Label, low);
+            return new DieFaces(sides, places, result, die.Face.Label, labels);
+        }
+
+        // the numbered face nearest the one it landed on (any of the nearest; a coin's other side: it stands on its rim)
+        var others = die.Shape.Faces.Where(f => f.Label > 0 && f.Label != die.Face.Label).ToList();
+        var nearest = others.Max(f => f.Normal.Dot(die.Face.Normal));
+        var toward = others.Where(f => f.Normal.Dot(die.Face.Normal) > nearest - 1e-6).ElementAt(random.Next(others.Count(f => f.Normal.Dot(die.Face.Normal) > nearest - 1e-6)));
+
+        Trade(die.Face.Label, low);
+        Trade(toward.Label, Saying(high));
+        Lean(path, samples, die.Face, toward, share);
+        return new DieFaces(sides, places, result, die.Face.Label, labels);
+    }
+
+
+
+    // tips a die from the face it lands on towards another (share of the way: 0.2 is a fifth of the way over) for its
+    // whole roll: drawn turned by that much the whole time (the physics is as it was), so it bounces about as usual and
+    // comes to rest balanced on its edge
+    private static void Lean(float[] path, int samples, DieFace face, DieFace toward, double share)
+    {
+        Quat TurnAt(int s) => new(path[s * DieRoll.Stride + 3], path[s * DieRoll.Stride + 4], path[s * DieRoll.Stride + 5], path[s * DieRoll.Stride + 6]);
+        var end = TurnAt(samples - 1).ToMat3();
+        var (from, to) = (end.Apply(face.Normal), end.Apply(toward.Normal));
+        var axis = to.Cross(from); // turning about this brings toward round to where face was
+        var angle = Math.Acos(Math.Clamp(from.Dot(to), -1, 1)) * share;
+        axis = axis.Length > 1e-6 ? axis.Normalized : end.Apply(face.Right); // opposite faces (a coin): over its rim, any way
+
+        // the lean as a turn of the die itself (so it tumbles with it, as if the die were made that way), chosen so it
+        // ends up just as tipped as it should be: end * tilt = lean * end
+        var lean = Quat.Rotation(axis, angle);
+        var tilt = Inverse(TurnAt(samples - 1)) * lean * TurnAt(samples - 1);
+        for (var s = 0; s < samples; s++)
+        {
+            var q = TurnAt(s) * tilt;
+            float[] values = [(float)q.W, (float)q.X, (float)q.Y, (float)q.Z];
+            values.CopyTo(path, s * DieRoll.Stride + 3);
+        }
+    }
+
+
+
+    private static Quat Inverse(Quat q) => new(q.W, -q.X, -q.Y, -q.Z);
 
 
 
@@ -163,8 +351,10 @@ public sealed class DiceRun(string label, DiceChanges settings) : WidgetRun(labe
     public string OutputDevice { get; } = settings.OutputDevice ?? "Default";
     public DiceMotion? Motion { get; private set; } // null until it's worked out (or if that failed: then it's skipped)
     public bool Landed { get; internal set; }
-    public IReadOnlyList<int> Rolls => Landed && Motion != null ? Motion.Dice.Select(d => d.Result).ToList() : [];
-    public int Total => Landed && Motion != null ? Motion.Total : 0;
+    public IReadOnlyList<double> Rolls => Landed && Motion != null ? Motion.Dice.Select(d => d.Result).ToList() : [];
+    public double Total => Landed && Motion != null ? Motion.Total : 0;
+    public IReadOnlyList<double> ImaginaryRolls => Landed && Motion is { IsComplex: true } ? Motion.Dice.Select(d => d.Imaginary).ToList() : []; // empty with no complex dice
+    public double ImaginaryTotal => Landed && Motion != null ? Motion.ImaginaryTotal : 0;
 
 
 
@@ -174,11 +364,13 @@ public sealed class DiceRun(string label, DiceChanges settings) : WidgetRun(labe
     internal void PrepareMotion(string widget)
     {
         var dice = Dice.Select(d => (d.Sides, d.Color, d.NumberColor)).ToList();
+        var places = Dice.Select(d => d.Places).ToList();
+        var imaginary = Dice.Select(d => (d.Imaginary, d.ImaginaryPlaces)).ToList();
         void Work()
         {
             try
             {
-                Motion = DiceMotion.Simulate(dice, RollSeconds, BoardWidth, BoardHeight, DieSize, Random.Shared);
+                Motion = DiceMotion.Simulate(dice, RollSeconds, BoardWidth, BoardHeight, DieSize, Random.Shared, places, imaginary);
             }
             catch (Exception ex)
             {
@@ -193,19 +385,22 @@ public sealed class DiceRun(string label, DiceChanges settings) : WidgetRun(labe
 
 
 
-// a die as it's drawn right now (the preview; the page works out the same from the run it's sent): Result is the number
-// it lands on (the preview's resting dice show their highest), swapped on it with Shown (see DieRoll); ShowBig: its
-// number is drawn big on it once it's landed (it landed on a face underneath, or its faces are small)
-public sealed record DiePose(DieShape Shape, int Result, int Shown, bool ShowBig, string Color, string NumberColor, double X, double Y, double H, Mat3 Turn)
+// a die as it's drawn right now (the preview; the page works out the same from the run it's sent): what its faces say
+// (the preview's resting dice show their highest); ShowBig: its number is drawn big on it once it's landed (it landed on
+// a face underneath, its faces are small, or it's balancing between two). A negative die's colours come inverted. A
+// complex die is drawn from Tumble (Turn and Shape aren't used)
+public sealed record DiePose(DieShape Shape, DieFaces Faces, bool ShowBig, string Color, string NumberColor, double X, double Y, double H, Mat3 Turn, Tumble? Tumble = null)
 {
-    public int LabelOf(int label) => DiceNumbers.Swapped(label, Shown, Result);
+    public double Result => Faces.Result;
+    public int LabelOf(int label) => Faces.LabelOf(label);
 }
 
 
 
 // the dice as they're drawn right now: the board, each die's size, the dice (lowest first, so higher ones are drawn
-// over them), whether they've landed, the total to show (null for none) and how faded in they are
-public sealed record DiceFrame(int BoardWidth, int BoardHeight, double DieSize, IReadOnlyList<DiePose> Dice, bool Landed, int? Total, double Alpha);
+// over them), whether they've landed, the total to show (null for none; "12 + 7i" with complex dice) and how faded in
+// they are
+public sealed record DiceFrame(int BoardWidth, int BoardHeight, double DieSize, IReadOnlyList<DiePose> Dice, bool Landed, string? Total, double Alpha);
 
 
 
@@ -245,7 +440,8 @@ public sealed class DiceWidget : QueueWidget
     private double _hitVolume;
     private double _landVolume;
     private string _outputDevice;
-    private IReadOnlyList<int> _lastRolls;
+    private IReadOnlyList<double> _lastRolls;
+    private IReadOnlyList<double> _lastImaginaryRolls;
 
 
 
@@ -270,8 +466,10 @@ public sealed class DiceWidget : QueueWidget
     [JsonIgnore] public double LandVolume => _landVolume;
     [JsonIgnore] public string OutputDevice => _outputDevice;
     [JsonIgnore] public DiceRun? Rolling => Current as DiceRun; // rolling or showing its numbers
-    [JsonIgnore] public IReadOnlyList<int> LastRolls => _lastRolls; // the last roll that landed, this session
-    [JsonIgnore] public int LastTotal => _lastRolls.Sum();
+    [JsonIgnore] public IReadOnlyList<double> LastRolls => _lastRolls; // the last roll that landed, this session
+    [JsonIgnore] public double LastTotal => Math.Round(_lastRolls.Sum(), 2);
+    [JsonIgnore] public IReadOnlyList<double> LastImaginaryRolls => _lastImaginaryRolls; // empty unless it had complex dice
+    [JsonIgnore] public double LastImaginaryTotal => Math.Round(_lastImaginaryRolls.Sum(), Die.MaxPlaces);
 
 
 
@@ -283,7 +481,8 @@ public sealed class DiceWidget : QueueWidget
     private List<DieData> JsonDice
     {
         get => _dice;
-        set => _dice = value is { Count: > 0 and <= Die.MaxDice } && value.All(d => d.Sides is >= 0 and <= Die.MaxSides) ? value : DefaultDice();
+        set => _dice = value is { Count: > 0 and <= Die.MaxDice } && value.Count(d => d.IsComplex) <= Die.MaxComplexDice
+            && value.All(d => Die.Problem(d.Sides, d.Places, d.Imaginary, d.ImaginaryPlaces) == "") ? value : DefaultDice();
     }
 
     [JsonInclude] [JsonPropertyName("rollSeconds")]
@@ -356,6 +555,7 @@ public sealed class DiceWidget : QueueWidget
         _landVolume = 0.5;
         _outputDevice = "Default";
         _lastRolls = [];
+        _lastImaginaryRolls = [];
     }
 
 
@@ -385,7 +585,7 @@ public sealed class DiceWidget : QueueWidget
 
         try
         {
-            return TryApply(new DiceChanges(Dice: Die.Parse(text).Select(d => new DieData { Sides = d.Sides }).ToList()));
+            return TryApply(new DiceChanges(Dice: Die.Parse(text).Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces }).ToList()));
         }
         catch (StreamAssistException ex)
         {
@@ -403,7 +603,8 @@ public sealed class DiceWidget : QueueWidget
         {
             if (dice.Count == 0) return "no dice given";
             if (dice.Count > Die.MaxDice) return $"more than {Die.MaxDice} dice";
-            if (dice.FirstOrDefault(d => d.Sides is < 0 or > Die.MaxSides) is { } bad) return $"a die with {bad.Sides} sides (dice have 0 to {Die.MaxSides})";
+            if (dice.Count(d => d.IsComplex) > Die.MaxComplexDice) return $"more than {Die.MaxComplexDice} complex dice";
+            if (dice.Select(d => Die.Problem(d.Sides, d.Places, d.Imaginary, d.ImaginaryPlaces)).FirstOrDefault(p => p != "") is { } bad) return bad;
             if (dice.FirstOrDefault(d => !IsColorOrEmpty(d.Color) || !IsColorOrEmpty(d.NumberColor)) is { } colored)
                 return $"'{(IsColorOrEmpty(colored.Color) ? colored.NumberColor : colored.Color)}' isn't a colour like #FFFFFF";
         }
@@ -447,7 +648,7 @@ public sealed class DiceWidget : QueueWidget
 
 
     // the widget's settings as a roll takes them (its own copy of the dice)
-    public DiceChanges Settings() => new(_dice.Select(d => new DieData { Sides = d.Sides, Color = d.Color, NumberColor = d.NumberColor }).ToList(),
+    public DiceChanges Settings() => new(_dice.Select(d => d.Copy()).ToList(),
         _rollSeconds, _showSeconds, _dieSize, _color, _numberColor, _boardWidth, _boardHeight, _showTotal, _hitSound, _landSound, _hitVolume, _landVolume, _outputDevice);
 
 
@@ -460,6 +661,7 @@ public sealed class DiceWidget : QueueWidget
 
         run.Landed = true;
         _lastRolls = run.Rolls;
+        _lastImaginaryRolls = run.ImaginaryRolls;
         RollLanded?.Invoke();
         RaiseDrawChanged();
     }
@@ -476,13 +678,14 @@ public sealed class DiceWidget : QueueWidget
             var poses = motion.Dice.Select((d, i) =>
             {
                 var (x, y, h) = motion.PositionAt(i, t);
-                return new DiePose(d.Shape, d.Result, d.Shown, DiceNumbers.IsBig(d.ShowBig, d.Shape.Sides), ColorOf(d.Color, run.Color),
-                    ColorOf(d.NumberColor, run.NumberColor), x, y, h, motion.OrientationAt(i, t));
+                var complex = d.Faces.Complex != null;
+                return new DiePose(d.Shape, d.Faces, d.IsBig, ColorFor(d.Faces, d.Color, run.Color), ColorFor(d.Faces, d.NumberColor, run.NumberColor),
+                    x, y, h, complex ? Mat3.Identity : motion.OrientationAt(i, t), complex ? motion.TumbleAt(i, t) : null);
             }).OrderBy(p => p.H).ToList();
             var landed = run.Landed; // the WidgetManager lands it when its time is up
             var end = motion.Seconds + run.ShowSeconds;
             var alpha = landed ? Math.Clamp((end - t) / 0.4, 0, 1) : 1;
-            int? total = landed && run.ShowTotal && motion.Dice.Count > 1 ? motion.Total : null;
+            var total = landed && run.ShowTotal && motion.Dice.Count > 1 ? motion.TotalText : null;
             return new DiceFrame(run.BoardWidth, run.BoardHeight, run.DieSize, poses, landed, total, alpha);
         }
 
@@ -492,22 +695,31 @@ public sealed class DiceWidget : QueueWidget
         var rows = (count + perRow - 1) / perRow;
         var resting = _dice.Select((d, i) =>
         {
-            var shape = DieShape.For(d.Sides);
+            var shape = DieShape.For(DiceNumbers.ShapeOf(d.Sides));
+            var faces = DieFaces.Resting(d.Sides, d.Places);
             var (row, col) = (i / perRow, i % perRow);
             var inRow = Math.Min(perRow, count - row * perRow);
             var x = _boardWidth / 2.0 + (col - (inRow - 1) / 2.0) * _dieSize * 1.15;
             var y = _boardHeight / 2.0 + (row - (rows - 1) / 2.0) * _dieSize * 1.15;
-            return new DiePose(shape, d.Sides, d.Sides, false, ColorOf(d.Color, _color), ColorOf(d.NumberColor, _numberColor), x, y, 0, RestingTurn(shape));
+            if (d.IsComplex) // both polygons on their highest numbers
+            {
+                var complex = ComplexFaces.Resting(d.Sides, d.Places, d.Imaginary, d.ImaginaryPlaces);
+                var whole = faces with { Result = complex.Real.Result, Complex = complex };
+                var tumble = new Tumble(Polygon.RestingTurn(complex.Real), Polygon.RestingTurn(complex.Imaginary), 1, false, false);
+                return new DiePose(shape, whole, false, ColorFor(whole, d.Color, _color), ColorFor(whole, d.NumberColor, _numberColor), x, y, 0, Mat3.Identity, tumble);
+            }
+            return new DiePose(shape, faces, false, ColorFor(faces, d.Color, _color), ColorFor(faces, d.NumberColor, _numberColor), x, y, 0, RestingTurn(shape));
         }).ToList();
         return new DiceFrame(_boardWidth, _boardHeight, _dieSize, resting, false, null, 1);
     }
 
 
 
-    // a resting die shows its highest face (a d0 its sad one); a d1's strip is tipped back so its twist shows
+    // a resting die shows its highest face; a d0's 0 faces the viewer; a d1's strip is tipped back so its twist shows
     private static Mat3 RestingTurn(DieShape shape)
     {
-        if (!shape.IsSurface) return DieShape.Resting(shape.FaceOf(Math.Max(1, shape.Sides)), 0);
+        if (shape.Glyph != null) return Mat3.Identity;
+        if (!shape.IsMesh) return DieShape.Resting(shape.FaceOf(shape.Sides), 0);
         var (c, s) = (Math.Cos(0.9), Math.Sin(0.9));
         return new Mat3(1, 0, 0, 0, c, -s, 0, s, c);
     }
@@ -525,8 +737,13 @@ public sealed class DiceWidget : QueueWidget
         for (var i = 0; i < dice.Count;)
         {
             var j = i;
-            while (j < dice.Count && dice[j].Sides == dice[i].Sides) j++;
-            parts.Add($"{j - i}d{dice[i].Sides}");
+            while (j < dice.Count && dice[j].Sides == dice[i].Sides && dice[j].Places == dice[i].Places
+                && dice[j].Imaginary == dice[i].Imaginary && dice[j].ImaginaryPlaces == dice[i].ImaginaryPlaces) j++;
+            var d = dice[i];
+            var sides = DiceNumbers.Format(d.Sides, d.Places);
+            parts.Add(d.IsComplex
+                ? $"{j - i}d({sides}{(d.Imaginary < 0 ? "-" : "+")}{DiceNumbers.Format(Math.Abs(d.Imaginary), d.ImaginaryPlaces)}i)"
+                : $"{j - i}d{sides}");
             i = j;
         }
         return string.Join(" ", parts);
@@ -535,6 +752,17 @@ public sealed class DiceWidget : QueueWidget
 
 
     public static string ColorOf(string own, string fallback) => own == "" ? fallback : own;
+
+
+
+    // a die's colour as it's drawn: a negative die's inverted (its own, or the widget's)
+    public static string ColorFor(DieFaces faces, string own, string fallback) => faces.IsNegative ? Invert(ColorOf(own, fallback)) : ColorOf(own, fallback);
+
+
+
+    // "#RRGGBB" with each channel flipped (red becomes cyan)
+    public static string Invert(string color) =>
+        WidgetOptionList.ParseColor(color) is { } hex ? $"#{0xFFFFFF - int.Parse(hex[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture):X6}" : color;
 
 
 
@@ -561,6 +789,9 @@ public sealed class DiceWidget : QueueWidget
             _dice = dice.Select(d => new DieData
             {
                 Sides = d.Sides,
+                Places = d.Places,
+                Imaginary = d.Imaginary,
+                ImaginaryPlaces = d.ImaginaryPlaces,
                 Color = WidgetOptionList.ParseColor(d.Color ?? "") ?? "",
                 NumberColor = WidgetOptionList.ParseColor(d.NumberColor ?? "") ?? "",
             }).ToList();

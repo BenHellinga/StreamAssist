@@ -333,7 +333,7 @@ internal static partial class EngineChecks
             var shape = DieShape.For(sides);
             var numbered = shape.Faces.Where(f => f.Label > 0).Select(f => f.Label).Order().ToList();
             var ok = numbered.SequenceEqual(Enumerable.Range(1, sides))
-                && Near(shape.Vertices.Max(v => v.Length), 1) && shape.Vertices.All(v => v.Length <= 1 + 1e-9)
+                && Near(shape.Vertices.Max(v => v.Length), sides == 2 ? 0.5 : 1) && Near(shape.Size, sides == 2 ? 0.5 : 1)
                 && shape.Faces.All(f => f.Corners.Length >= 3 && f.Center.Dot(f.Normal) > 0 && Near(f.Normal.Length, 1) && Near(f.Up.Length, 1)
                     && Math.Abs(f.Up.Dot(f.Normal)) < 1e-6 && f.Size > 0
                     && f.Corners.All(c => Math.Abs((shape.Vertices[c] - f.Center).Dot(f.Normal)) < 1e-6)  // flat
@@ -363,7 +363,7 @@ internal static partial class EngineChecks
         }
         Check("dice: resting turns a face towards the viewer, its number upright (tilted), and it's the one on top", resting);
 
-        var thrown = Enumerable.Range(0, 12).Select(i => (Sides: new[] { 4, 6, 8, 10, 12, 20 }[i % 6], Color: "", NumberColor: "")).ToList();
+        var thrown = Enumerable.Range(0, 12).Select(i => (Sides: (double)new[] { 4, 6, 8, 10, 12, 20 }[i % 6], Color: "", NumberColor: "")).ToList();
         var motion = DiceMotion.Simulate(thrown, 3, 1280, 720, 120, new Random(7));
         var times = Enumerable.Range(0, 121).Select(k => k * 0.025).ToList();
         bool OnBoard((double X, double Y, double H) p) => p.X >= 0 && p.X <= 1280 && p.Y >= 0 && p.Y <= 720;
@@ -390,28 +390,123 @@ internal static partial class EngineChecks
         Check("dice: thrown from every edge", edges.Count == 4);
         var seen = new HashSet<int>();
         var random = new Random(3);
-        for (var i = 0; i < 300; i++) seen.Add(DiceMotion.Simulate([(6, "", "")], 0.5, 400, 400, 80, random).Dice[0].Result);
+        for (var i = 0; i < 300; i++) seen.Add((int)DiceMotion.Simulate([(6, "", "")], 0.5, 400, 400, 80, random).Dice[0].Result);
         Check("dice: every face comes up", seen.SetEquals(Enumerable.Range(1, 6)));
 
         var strips = DiceMotion.Simulate([.. Enumerable.Range(0, 4).Select(_ => (1, "", ""))], 3, 1280, 720, 120, new Random(11));
         var strip = DieShape.For(1);
-        Check("dice: a d1 is a Möbius strip (a surface, a 1 printed at 4 spots): it lands on the board, a 1 drawn big",
-            strip.IsSurface && strip.Faces.Count > 20 && strip.Faces.Count(f => f.Label == 1) == 4 && strips.Total == 4
-            && strips.Dice.Select((d, i) => d.Result == 1 && DiceNumbers.IsBig(d.ShowBig, d.Shape.Sides) && OnBoard(strips.PositionAt(i, 3))
+        Check("dice: a d1 is a thick Möbius strip (a mesh, a 1 on each wide side where it lies flat): it lands on the board as a 1",
+            strip.IsMesh && strip.Faces.Count == 64 * 4 && strip.Faces.Count(f => f.Label == 1) == 2 && strips.Total == 4
+            && strip.Faces.Where(f => f.Label == 1).All(f => Math.Abs(f.Normal.Z) > 0.97)
+            && strips.Dice.Select((d, i) => d.Result == 1 && d.LabelOf(d.Shown) == 1 && OnBoard(strips.PositionAt(i, 3))
                 && strips.PositionAt(i, 2.95) is var before && strips.PositionAt(i, 3) is var after
                 && Math.Abs(before.X - after.X) + Math.Abs(before.Y - after.Y) < 0.5).All(b => b));
-        var sad = DiceMotion.Simulate([.. Enumerable.Range(0, 4).Select(_ => (0, "", ""))], 3, 1280, 720, 120, new Random(12));
-        Check("dice: a d0 is a coin with a sad face on both sides that always rolls 0, lying flat",
-            !DieShape.For(0).IsSurface && DieShape.For(0).Faces.Count(f => f.Label > 0) == 2 && sad.Total == 0
-            && sad.Dice.Select((d, i) => d.Result == 0 && DiceNumbers.Text(d.LabelOf(d.Shown), 0) == DiceNumbers.SadFace
-                && Math.Abs(sad.OrientationAt(i, 3).Apply(d.Shape.FaceOf(1).Normal).Z) > 0.97).All(b => b));
+        var big = Enumerable.Range(0, 3).Select(k => DiceMotion.Simulate([.. Enumerable.Range(0, 100).Select(i => ((double)new[] { 6, 20, 4, -6, 0, 12 }[i % 6], "", ""))],
+            3, 1280, 720, 120, new Random(300 + k))).ToList();
+        Check("dice: a hundred dice all end up on the board (the back rows are steered in, none get out)",
+            big.All(m => Enumerable.Range(0, 100).All(i => OnBoard(m.PositionAt(i, 3)))));
+
+        var zeros = DiceMotion.Simulate([.. Enumerable.Range(0, 4).Select(_ => (0.0, "", ""))], 3, 1280, 720, 120, new Random(12));
+        Check("dice: a d0 is just a 0 on a puck: it stays flat the whole roll (only spinning), always rolls 0, lands on the board",
+            DieShape.For(0).Glyph == "0" && zeros.Total == 0
+            && zeros.Dice.Select((d, i) => d.Result == 0 && OnBoard(zeros.PositionAt(i, 3))
+                && times.All(t => zeros.OrientationAt(i, t).Apply(new V3(0, 0, 1)).Z > 0.999)).All(b => b)
+            && Enumerable.Range(0, 4).Any(i => !NearV(zeros.OrientationAt(i, 0).Apply(new V3(1, 0, 0)), zeros.OrientationAt(i, 3).Apply(new V3(1, 0, 0)))));
+
+        var decimals = Enumerable.Range(0, 30).Select(k => DiceMotion.Simulate([(5.5, "", "")], 2, 800, 600, 100, new Random(100 + k), [1])).ToList();
+        bool Balances(DiceMotion m, int places)
+        {
+            var d = m.Dice[0];
+            var x = d.Result;
+            if (Math.Round(x, places) != x || x < 1 || x > 5.5 || d.Faces.BigText != DiceNumbers.Format(x, places)) return false;
+            var low = (int)Math.Floor(x + 1e-9);
+            var up = m.OrientationAt(0, 2).Apply(d.Shape.FaceOf(d.Shown).Normal).Z;
+            var says = d.Shape.Faces.Where(f => f.Label > 0).Select(f => d.LabelOf(f.Label)).ToList();
+            return d.LabelOf(d.Shown) == low && says.Order().SequenceEqual(Enumerable.Range(1, 6)) // its faces still say 1 to 6
+                && (x == low ? up > 0.97 : up < 0.999); // tipped off its face, as far as it's past the lower number
+        }
+        Check("dice: a d5.5 rolls 1 to 5.5 in tenths on a d6 (its faces 1 to 6), balancing between two numbers, drawn big",
+            decimals.All(m => Balances(m, 1)) && decimals.Any(m => m.Dice[0].Result != Math.Floor(m.Dice[0].Result)) && decimals.All(m => m.Dice[0].IsBig)
+            && DieFaces.Resting(5.5, 1).TextOf(6) == "6");
+        var hundredths = Enumerable.Range(0, 30).Select(k => DiceMotion.Simulate([(5.5, "", "")], 2, 800, 600, 100, new Random(200 + k), [2])).ToList();
+        Check("dice: decimal places as written: 5.50 rolls in hundredths",
+            hundredths.All(m => Balances(m, 2)) && hundredths.Any(m => Math.Round(m.Dice[0].Result, 1) != m.Dice[0].Result));
+
+        var negative = DiceMotion.Simulate([(-6, "", ""), (6, "", "")], 2, 800, 600, 100, new Random(5));
+        Check("dice: a d-6 rolls -1 to -6 and takes away from the total, drawn inverted",
+            negative.Dice[0].Result is >= -6 and <= -1 && negative.Total == negative.Dice[0].Result + negative.Dice[1].Result
+            && negative.Dice[0].Faces.IsNegative && DiceWidget.ColorFor(negative.Dice[0].Faces, "", "#C62828") == "#39D7D7"
+            && DiceWidget.ColorFor(negative.Dice[1].Faces, "", "#C62828") == "#C62828");
+
+        // complex dice: each part a polygon rolled on its own, landing on its number (tipped towards the next for a decimal)
+        var complexRolls = Enumerable.Range(0, 20).Select(k => DiceMotion.Simulate([(6, "", ""), (5.5, "", ""), (6, "", ""), (2, "", ""), (-1, "", ""), (1.5, "", "")],
+            2, 800, 600, 100, new Random(400 + k), [0, 1, 0, 0, 0, 1], [(4, 0), (-4.5, 1), (0, 0), (-1, 0), (-2, 0), (10, 0)])).ToList();
+        bool PartLands(DicePart part, double sides, int places, double turn)
+        {
+            var number = Math.Abs(part.Result);
+            var whole = (int)Math.Floor(number + 1e-9);
+            if (Math.Sign(part.Result) != Math.Sign(sides) || number < 1 || number > Math.Abs(sides) || Math.Round(number, places) != number
+                || Polygon.Down(turn - part.Lean, part.Shape) != part.Landed)
+                return false;
+            if (part.Shape.LandsAnyway) return number == 1 && part.Lean == 0 && part.Shape.Numbered.All(e => part.Number(e) == (sides < 0 ? "-1" : "1"));
+            var numbered = part.Shape.Numbered;
+            var next = numbered.FirstOrDefault(e => part.Labels[e] == whole + 1, -1);
+            var over = next < 0 ? 0 : ((part.Shape.NormalAngle(next) - part.Shape.NormalAngle(part.Landed)) % Math.Tau + Math.Tau) % Math.Tau;
+            return part.Labels[part.Landed] == whole && numbered.Select(e => part.Labels[e]).Order().SequenceEqual(Enumerable.Range(1, numbered.Count))
+                && part.Labels.Where((_, e) => !numbered.Contains(e)).All(l => l == 0) && Near(part.Lean, -(number - whole) * over);
+        }
+        bool Lands(DiceMotion m, int die, double real, int realPlaces, double imaginary, int imaginaryPlaces) => m.Dice[die].Faces.Complex is { } c
+            && PartLands(c.Real, real, realPlaces, m.TumbleAt(die, 2).Alpha) && PartLands(c.Imaginary, imaginary, imaginaryPlaces, m.TumbleAt(die, 2).Beta);
+        Check("dice: a complex die's parts each land on their number (relabelled 1 up round it, a decimal one tipped towards the next), its tumble done by the end",
+            complexRolls.All(m => m.Dice[0].Faces.Complex is { } a && m.Dice[1].Faces.Complex is { } b && m.Dice[2].Faces.Complex == null
+                && Lands(m, 0, 6, 0, 4, 0) && Lands(m, 1, 5.5, 1, -4.5, 1) && Lands(m, 3, 2, 0, -1, 0) && Lands(m, 4, -1, 0, -2, 0) && Lands(m, 5, 1.5, 1, 10, 0)
+                && m.TumbleAt(0, 2) is { Turn: 1, RealDown: true, ImaginaryDown: true } && m.TumbleAt(0, 0) is { Turn: 0, RealDown: false, ImaginaryDown: false }
+                && m.Dice[0].Result == a.Real.Result && m.Dice[0].Imaginary == a.Imaginary.Result && m.Dice[0].IsBig && !m.Dice[0].Faces.IsNegative
+                && m.Dice[0].Faces.BigText == DiceNumbers.Complex(a.Real.Result, a.Imaginary.Result, 0, 0)
+                && Enumerable.Range(0, 6).All(i => m.PositionAt(i, 2) is { X: > 0 and < 800, Y: > 0 and < 600 })
+                && m.ImaginaryTotal == Math.Round(m.Dice.Sum(d => d.Imaginary), 6) && m.TotalText == DiceNumbers.Complex(m.Total, m.ImaginaryTotal))
+            && complexRolls.Any(m => m.Dice[1].Faces.Complex!.Imaginary.Lean != 0) && complexRolls.Any(m => m.TumbleAt(0, 0.5).Turn is > 0 and < 1)
+            && complexRolls.Any(m => m.Dice[5].Result == 1.5 && Near(Math.Abs(m.Dice[5].Faces.Complex!.Real.Lean), Math.PI / 2))); // a d1.5 coin's 1.5: on its rim
+        var (reals, imaginaries) = (new HashSet<double>(), new HashSet<double>());
+        var complexRandom = new Random(9);
+        for (var i = 0; i < 120; i++)
+        {
+            var one = DiceMotion.Simulate([(6, "", "")], 0.5, 400, 400, 80, complexRandom, [0], [(4, 0)]).Dice[0];
+            reals.Add(one.Result);
+            imaginaries.Add(one.Imaginary);
+        }
+        var coins = new HashSet<double>();
+        for (var i = 0; i < 60; i++) coins.Add(DiceMotion.Simulate([(2, "", "")], 0.5, 400, 400, 80, complexRandom, [0], [(1, 0)]).Dice[0].Result);
+        Check("dice: a d(6+4i) rolls every real number and every imaginary one, a d(2+1i)'s coin both sides", reals.SetEquals([1, 2, 3, 4, 5, 6]) && imaginaries.SetEquals([1, 2, 3, 4])
+            && coins.SetEquals([1, 2]));
+        var flats = Enumerable.Range(1, 10).All(sides => PolygonShape.For(sides) is var shape && Enumerable.Range(0, 6).All(k => Polygon.Roll(shape, new Random(sides * 10 + k)) is var (turns, landed)
+            && turns.Length >= 2 && Polygon.Down(turns[^1], shape) == landed && Math.Abs(Math.IEEERemainder(turns[^1] + shape.NormalAngle(landed) + Math.PI / 2, Math.Tau)) < 1e-6
+            && (shape.LandsAnyway || shape.Labels[landed] > 0)));
+        Check("dice: a flat die (a circle, a coin, a polygon up to 10) rolls until it lies flat on an edge (a coin on a side, not its rim)", flats
+            && PolygonShape.For(2) is { Edges: 4, Numbered.Count: 2 } && PolygonShape.For(1) is { LandsAnyway: true, Numbered.Count: 3 } && PolygonShape.For(6).Numbered.Count == 6);
+        var restingFaces = ComplexFaces.Resting(6, 0, 4, 0);
+        var (corners, realNumbers, imaginaryNumbers) = Duoprism.Project(restingFaces, new Tumble(Polygon.RestingTurn(restingFaces.Real), Polygon.RestingTurn(restingFaces.Imaginary), 1, false, false));
+        Check("dice: a complex die is drawn as every pair of corners, a number at each face", corners.Length == 24 && realNumbers.Length == 6 && imaginaryNumbers.Length == 4
+            && restingFaces.Real.Labels[restingFaces.Real.Landed] == 6 && restingFaces.Imaginary.Labels[restingFaces.Imaginary.Landed] == 4
+            && Duoprism.Project(ComplexFaces.Resting(2, 0, -1, 0), new Tumble(0, 0, 1, false, false)).Corners.Length == 4 * 24 && ComplexFaces.Resting(2, 0, -1, 0).Text == "2 - 1i");
 
         var parsed = Die.Parse("4d6 5d20, d8+2d100");
         string ParseError(string text) { try { Die.Parse(text); return ""; } catch (StreamAssistException ex) { return ex.Message; } }
         Check("dice: notation parses (counts, sides, d alone is one), bad notation says why", parsed.Count == 12 && parsed.Count(d => d.Sides == 6) == 4
             && parsed.Count(d => d.Sides == 20) == 5 && parsed[9].Sides == 8 && parsed[11].Sides == 100
-            && ParseError("2x6") != "" && ParseError("0d6").Contains("no dice") && ParseError("2d-1").Contains("sides") && ParseError("3d1") == "" && ParseError("d0") == "" && ParseError("101d6").Contains("more than")
+            && ParseError("2x6") != "" && ParseError("0d6").Contains("no dice") && ParseError("2d1001").Contains("sides") && ParseError("3d1") == "" && ParseError("d0") == ""
+            && Die.Parse("1d-6")[0].Sides == -6 && Die.Parse("2d5.5").All(d => d.Sides == 5.5 && d.Places == 1) && ParseError("d0.5").Contains("decimal")
+            && Die.Parse("d20.0")[0] is { Sides: 20, Places: 1 } && Die.Parse("d20.05")[0] is { Places: 2 } && Die.Parse("d20")[0].Places == 0
+            && ParseError("d5.1234567").Contains("places") && DiceWidget.Notation([new() { Sides = 20, Places = 1 }, new() { Sides = 20 }]) == "1d20.0 1d20" && ParseError("101d6").Contains("more than")
             && ParseError("") == "no dice given");
+        var complexParsed = Die.Parse("2d(6+4i) d20+d(5.5-4.25i)");
+        Check("dice: complex notation parses (each part's sign and places), bad ones say why", complexParsed.Count == 4 && complexParsed[0] is { Sides: 6, Imaginary: 4, IsComplex: true }
+            && !complexParsed[2].IsComplex && complexParsed[3] is { Sides: 5.5, Places: 1, Imaginary: -4.25, ImaginaryPlaces: 2 } && Die.Parse("d(-6+4.0i)")[0] is { Sides: -6, ImaginaryPlaces: 1 }
+            && ParseError("d(6+11i)").Contains("10 sides") && ParseError("d(0.5+4i)").Contains("decimal") && ParseError("d(6+0i)").Contains("at least 1") && ParseError("d(6+4)").Contains("complex")
+            && ParseError("11d(6+4i)").Contains("complex dice") && ParseError("10d(6+4i) 90d6") == "" && Die.Parse("d(2+1i) d(1.5-1i)")[1] is { Sides: 1.5, Places: 1, Imaginary: -1 }
+            && Die.Parse("d(10-10i) d(-10+10i) d(-10-10i)").Select(d => (d.Sides, d.Imaginary)).SequenceEqual([(10.0, -10.0), (-10.0, 10.0), (-10.0, -10.0)])
+            && DiceWidget.Notation([.. complexParsed.Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces })])
+                == "2d(6+4i) 1d20 1d(5.5-4.25i)");
 
         var dice = new DiceWidget();
         Check("dice: a new one rolls two d6, shown as notation", dice.DiceText == "2d6" && dice.Frame().Dice.Count == 2 && dice.Frame().Dice.All(p => p.Result == 6));
@@ -427,13 +522,25 @@ internal static partial class EngineChecks
         dice.Land(run!);
         var frame = dice.Frame();
         Check("dice: landed, its numbers and total are kept and drawn", run!.Rolls.Count == 3 && dice.LastRolls.SequenceEqual(run.Rolls) && dice.LastTotal == run.Total
-            && run.Rolls[2] is >= 1 and <= 20 && frame.Landed && frame.Total == run.Total && frame.Dice.Select(p => p.Result).Order().SequenceEqual(run.Rolls.Order()));
+            && run.Rolls[2] is >= 1 and <= 20 && frame.Landed && frame.Total == DiceNumbers.Format(run.Total) && run.ImaginaryRolls.Count == 0 && frame.Dice.Select(p => p.Result).Order().SequenceEqual(run.Rolls.Order()));
         dice.Finish(run);
         Check("dice: then it's finished", ended == RunOutcome.Finished && !dice.IsRunning && !dice.Frame().Landed);
 
+        var complexWidget = new DiceWidget();
+        var complexSet = complexWidget.TrySetDiceText("1d(6+4i) 1d6");
+        var restingComplex = complexWidget.Frame().Dice[0];
+        var complexRun = complexWidget.TryQueueRoll(null, "Complex", out _);
+        complexWidget.Land(complexRun!);
+        var complexCopy = JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(complexWidget)) as DiceWidget;
+        Check("dice: a widget with a complex die: resting on its highest numbers, its roll's imaginary parts kept, saved and loaded",
+            complexSet && complexWidget.DiceText == "1d(6+4i) 1d6" && restingComplex is { Tumble: not null, Result: 6, Faces.BigText: "6 + 4i" }
+            && complexRun!.ImaginaryRolls.Count == 2 && complexRun.ImaginaryRolls[0] is >= 1 and <= 4 && complexRun.ImaginaryRolls[1] == 0
+            && complexWidget.LastImaginaryRolls.SequenceEqual(complexRun.ImaginaryRolls) && complexWidget.Frame().Total == DiceNumbers.Complex(complexRun.Total, complexRun.ImaginaryTotal)
+            && complexCopy is { DiceText: "1d(6+4i) 1d6" });
+
         dice.TryApply(new DiceChanges(DieSize: 80, Color: "#123456", BoardWidth: 800, ShowTotal: false, HitSound: "Sounds/hit.wav"));
         var copy = JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(dice)) as DiceWidget;
-        var broken = JsonSerializer.Deserialize<WidgetModel>("""{"kind":"Dice","id":"x","name":"D","dice":[{"sides":-1}],"rollSeconds":99,"color":"blue"}""") as DiceWidget;
+        var broken = JsonSerializer.Deserialize<WidgetModel>("""{"kind":"Dice","id":"x","name":"D","dice":[{"sides":2000}],"rollSeconds":99,"color":"blue"}""") as DiceWidget;
         Check("dice: saved and loaded with its settings and each die's colour; bad values load as the defaults", copy is { DiceText: "2d6 1d20", DieSize: 80, Color: "#123456",
             BoardWidth: 800, ShowTotal: false, HitSound: "Sounds/hit.wav" } && copy.Dice[1].Color == "#0000FF" && copy.Dice[0].Color == ""
             && broken is { DiceText: "2d6", RollSeconds: 3, Color: DiceWidget.DefaultColor });
@@ -882,7 +989,15 @@ internal static partial class EngineChecks
         Check("widgets api: a roll is a task finished with each die's number and the total; bad dice are an error, a widget that's off ignores it",
             rollQueued && rollResult.Outcome == RunOutcome.Finished && rollResult.Rolls.Count == 5 && rollResult.Rolls.Take(4).All(n => n is >= 1 and <= 6)
             && rollResult.Total == rollResult.Rolls.Sum() && api.GetDiceResult("Dice").Total == rollResult.Total && badRoll
-            && ignoredRoll is { Outcome: RunOutcome.Ignored, Rolls.Count: 0, Total: 0 });
+            && ignoredRoll is { Outcome: RunOutcome.Ignored, Rolls.Count: 0, Total: 0 } && rollResult.ImaginaryRolls.Count == 0 && rollResult.TotalText == rollResult.Total.ToString());
+        var complexRolled = api.RollDiceAsync("Dice", new DiceRoll { Dice = [new Die(6, Imaginary: 4), 6], RollSeconds = 1 });
+        dice.Land(dice.Rolling!);
+        dice.Finish(dice.Rolling!);
+        var complexResult = await complexRolled.WaitAsync(TimeSpan.FromSeconds(5));
+        Check("widgets api: a roll with a complex die gives each die's imaginary part and the imaginary total",
+            complexResult is { Outcome: RunOutcome.Finished, ImaginaryRolls.Count: 2 } && complexResult.ImaginaryRolls[0] is >= 1 and <= 4 && complexResult.ImaginaryRolls[1] == 0
+            && complexResult.ImaginaryTotal == complexResult.ImaginaryRolls[0] && complexResult.TotalText == $"{complexResult.Total} + {complexResult.ImaginaryTotal}i"
+            && api.GetDiceResult("Dice").ImaginaryTotal == complexResult.ImaginaryTotal && dice.DiceText == "1d(6+4i) 1d6");
 
         // (copies each with their own look and time are the model's checks: here no file is put in Assets/)
         var looks = 0;

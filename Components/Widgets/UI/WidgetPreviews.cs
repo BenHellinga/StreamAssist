@@ -5,6 +5,7 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using StreamAssist.Components.Widgets.Model;
 
 namespace StreamAssist.Components.Widgets.UI;
@@ -355,7 +356,7 @@ public sealed class PartyPreview : Control
 
 
 // a Dice widget's preview: its board (a thin outline) fitted in at the left, each die drawn like its page draws it (its
-// faces towards the viewer, lit from the top left, numbers on them, a shadow under it that moves off as it bounces up),
+// faces towards the viewer, lit from the top left, numbers on them, no shadow),
 // a many-sided die's number big on it once it's landed (its faces are small), the total in front
 public sealed class DicePreview : Control
 {
@@ -383,74 +384,23 @@ public sealed class DicePreview : Control
         using var faded = context.PushOpacity(frame.Alpha);
         var light = new V3(-0.35, -0.55, 0.76).Normalized;
 
-        // the shadows first, under every die
-        var shadow = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0));
-        foreach (var die in frame.Dice)
+        // the dice; with negative ones, through two layers: the rest on one, the negative ones on
+        // another laid over it so that where they cover each other both cancel out (the page does the same)
+        if (!frame.Dice.Any(d => d.Faces.IsNegative))
+            DrawDice(context, frame, frame.Dice, scale, top, light);
+        else
         {
-            var r = frame.DieSize / 2 * scale;
-            context.DrawEllipse(shadow, null, new Point(die.X * scale + die.H * r * 0.3, top + die.Y * scale + die.H * r * 0.5), r * 0.8, r * 0.8);
-        }
-
-        foreach (var die in frame.Dice)
-        {
-            var r = frame.DieSize / 2 * scale * (1 + 0.3 * die.H);
-            var center = new Point(die.X * scale, top + die.Y * scale);
-            var color = Color.TryParse(die.Color, out var c) ? c : Colors.Red;
-            var numberBrush = new SolidColorBrush(Color.TryParse(die.NumberColor, out var n) ? n : Colors.White);
-            var edge = new Pen(new SolidColorBrush(Shade(color, 0.45)), Math.Max(1, r * 0.03), lineJoin: PenLineJoin.Round);
-            Point On(V3 v) => new(center.X + v.X * r, center.Y + v.Y * r);
-            var corners = die.Shape.Vertices.Select(v => On(die.Turn.Apply(v))).ToArray(); // each corner once
-
-            if (die.Shape.IsSurface) DrawSurface(context, die, center, corners, color, numberBrush, light, r, scale);
-            else
-            {
-                // the faces towards the viewer, one geometry per shade (a many-sided die has hundreds: drawn one by one, they lag)
-                var shades = new SortedDictionary<int, StreamGeometryContext>();
-                var geometries = new Dictionary<int, StreamGeometry>();
-                var labels = new List<DieFace>();
-                foreach (var face in die.Shape.Faces)
-                {
-                    var normal = die.Turn.Apply(face.Normal);
-                    if (normal.Z <= 1e-3) continue; // facing away
-
-                    var level = (int)Math.Round(32 * Math.Max(0, normal.Dot(light)));
-                    if (!shades.TryGetValue(level, out var g))
-                    {
-                        geometries[level] = new StreamGeometry();
-                        shades[level] = g = geometries[level].Open();
-                    }
-                    g.BeginFigure(corners[face.Corners[0]], true);
-                    foreach (var corner in face.Corners.Skip(1)) g.LineTo(corners[corner]);
-                    g.EndFigure(true);
-                    if (face.Label > 0 && normal.Z >= 0.3) labels.Add(face);
-                }
-                foreach (var (level, g) in shades)
-                {
-                    g.Dispose();
-                    context.DrawGeometry(new SolidColorBrush(Shade(color, 0.5 + 0.5 * level / 32.0)), edge, geometries[level]);
-                }
-
-                // their numbers (foreshortened with them), unless too small to read on stream (under 6 board pixels)
-                foreach (var face in labels)
-                {
-                    var text = DiceNumbers.Text(die.LabelOf(face.Label), die.Shape.Sides);
-                    var size = face.Size * r * DiceNumbers.SizeFor(text);
-                    if (size / scale < 6) continue;
-                    var label = Text(text, Math.Max(1, size), numberBrush);
-                    var at = On(die.Turn.Apply(face.Center));
-                    var (right, up) = (die.Turn.Apply(face.Right), die.Turn.Apply(face.Up));
-                    using (context.PushTransform(new Matrix(right.X, right.Y, -up.X, -up.Y, at.X, at.Y)))
-                        context.DrawText(label, new Point(-label.Width / 2, -label.Height / 2));
-                }
-            }
-
-            // landed: its number big on it (a many-sided die's, or one whose number is underneath, like a d4's)
-            if (frame.Landed && die.ShowBig)
-            {
-                var big = Text(DiceNumbers.Text(die.Result, die.Shape.Sides), r * 0.75, numberBrush);
-                var at = new Point(center.X - big.Width / 2, center.Y - big.Height / 2);
-                if (big.BuildGeometry(at) is { } geometry) context.DrawGeometry(numberBrush, new Pen(new SolidColorBrush(Shade(color, 0.35)), Math.Max(1, r * 0.06)), geometry);
-            }
+            var pixelScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+            var pixels = new PixelSize(Math.Max(1, (int)Math.Ceiling(Bounds.Width * pixelScale)), Math.Max(1, (int)Math.Ceiling(Bounds.Height * pixelScale)));
+            var dpi = new Vector(96 * pixelScale, 96 * pixelScale);
+            using var layer = new RenderTargetBitmap(pixels, dpi);
+            using var holes = new RenderTargetBitmap(pixels, dpi);
+            using (var draw = layer.CreateDrawingContext()) DrawDice(draw, frame, [.. frame.Dice.Where(d => !d.Faces.IsNegative)], scale, top, light);
+            using (var draw = holes.CreateDrawingContext()) DrawDice(draw, frame, [.. frame.Dice.Where(d => d.Faces.IsNegative)], scale, top, light);
+            using (var draw = layer.CreateDrawingContext(false))
+            using (draw.PushRenderOptions(new RenderOptions { BitmapBlendingMode = BitmapBlendingMode.Xor }))
+                draw.DrawImage(holes, new Rect(Bounds.Size));
+            context.DrawImage(layer, new Rect(Bounds.Size));
         }
 
         // the total, in the middle: a box like the wheel's winner
@@ -467,31 +417,202 @@ public sealed class DicePreview : Control
 
 
 
-    // a surface (a d1's Möbius strip): both sides of a face show, so every face is drawn, the farthest first, lit on
-    // whichever side faces the viewer; each edged in its own colour so the seams between faces don't show. Its 1s are
-    // drawn just after the faces around them (so the band's near parts still cover them), read from either side
-    private static void DrawSurface(DrawingContext context, DiePose die, Point middle, Point[] corners, Color color, IBrush numberBrush, V3 light, double r, double scale)
+    private static void DrawDice(DrawingContext context, DiceFrame frame, IReadOnlyList<DiePose> dice, double scale, double top, V3 light)
     {
-        var faces = die.Shape.Faces.Select(f => (Face: f, Z: die.Turn.Apply(f.Center).Z, Normal: die.Turn.Apply(f.Normal), One: false)).ToList();
-        var order = faces.Concat(faces.Where(f => f.Face.Label > 0).Select(f => f with { Z = f.Z + 0.12, One = true })).OrderBy(f => f.Z);
-        foreach (var (face, _, normal, one) in order)
+        foreach (var die in dice) DrawDie(context, frame, die, scale, top, light);
+    }
+
+
+
+    // one die where it is
+    private static void DrawDie(DrawingContext context, DiceFrame frame, DiePose die, double scale, double top, V3 light)
+    {
+        var r = frame.DieSize / 2 * scale * (1 + 0.3 * die.H);
+        var center = new Point(die.X * scale, top + die.Y * scale);
+        var color = Color.TryParse(die.Color, out var c) ? c : Colors.Red;
+        var numberBrush = new SolidColorBrush(Color.TryParse(die.NumberColor, out var n) ? n : Colors.White);
+        var edge = new Pen(new SolidColorBrush(Shade(color, 0.45)), Math.Max(1, r * 0.03), lineJoin: PenLineJoin.Round);
+        Point On(V3 v) => new(center.X + v.X * r, center.Y + v.Y * r);
+        if (die is { Tumble: { } tumble, Faces.Complex: { } complex })
         {
-            var side = normal.Z < 0 ? -1 : 1;
-            if (one)
+            DrawComplex(context, die, complex, tumble, center, color, numberBrush, r, scale);
+            if (frame.Landed) DrawBig(context, die, center, color, numberBrush, r, outlineUnder: true);
+            return;
+        }
+        var corners = die.Shape.Vertices.Select(v => On(die.Turn.Apply(v))).ToArray(); // each corner once
+
+        if (die.Shape.Glyph is { } glyph) DrawGlyph(context, die, glyph, center, numberBrush.Color, r);
+        else if (die.Shape.IsMesh) DrawMesh(context, die, center, corners, color, numberBrush, light, r, scale);
+        else
+        {
+            // the faces towards the viewer, one geometry per shade (a many-sided die has hundreds: drawn one by one, they lag)
+            // a coin's rim (negative keys, drawn first) is edged in its own colour, so it reads as one smooth curve
+            var shades = new SortedDictionary<int, StreamGeometryContext>();
+            var geometries = new Dictionary<int, StreamGeometry>();
+            var labels = new List<DieFace>();
+            foreach (var face in die.Shape.Faces)
             {
-                var size = face.Size * r * DiceNumbers.SizeFor("1");
+                var normal = die.Turn.Apply(face.Normal);
+                if (normal.Z <= 1e-3) continue; // facing away
+
+                var level = (int)Math.Round(32 * Math.Max(0, normal.Dot(light)));
+                var key = die.Shape.SmoothRim && face.Label == 0 ? -1 - level : level;
+                if (!shades.TryGetValue(key, out var g))
+                {
+                    geometries[key] = new StreamGeometry();
+                    shades[key] = g = geometries[key].Open();
+                }
+                g.BeginFigure(corners[face.Corners[0]], true);
+                foreach (var corner in face.Corners.Skip(1)) g.LineTo(corners[corner]);
+                g.EndFigure(true);
+                if (face.Label > 0 && normal.Z >= 0.3) labels.Add(face);
+            }
+            foreach (var (key, g) in shades)
+            {
+                g.Dispose();
+                var fill = new SolidColorBrush(Shade(color, 0.5 + 0.5 * (key < 0 ? -1 - key : key) / 32.0));
+                context.DrawGeometry(fill, key < 0 ? new Pen(fill, edge.Thickness, lineJoin: PenLineJoin.Round) : edge, geometries[key]);
+            }
+
+            // their numbers (foreshortened with them), unless too small to read on stream (under 6 board pixels)
+            foreach (var face in labels)
+            {
+                var text = die.Faces.TextOf(face.Label);
+                var size = face.Size * r * DiceNumbers.SizeFor(text);
                 if (size / scale < 6) continue;
-                var label = Text("1", size, numberBrush);
-                var center = die.Turn.Apply(face.Center);
-                var origin = new Point(middle.X + center.X * r, middle.Y + center.Y * r);
+                var label = Text(text, Math.Max(1, size), numberBrush);
+                var at = On(die.Turn.Apply(face.Center));
                 var (right, up) = (die.Turn.Apply(face.Right), die.Turn.Apply(face.Up));
-                using (context.PushTransform(new Matrix(side * right.X, side * right.Y, -up.X, -up.Y, origin.X, origin.Y))) // from behind, its right is the other way
+                using (context.PushTransform(new Matrix(right.X, right.Y, -up.X, -up.Y, at.X, at.Y)))
+                    context.DrawText(label, new Point(-label.Width / 2, -label.Height / 2));
+            }
+        }
+
+        // landed: its number big on it (a many-sided die's, or one whose number is underneath, like a d4's)
+        if (frame.Landed && die.ShowBig) DrawBig(context, die, center, color, numberBrush, r);
+    }
+
+
+
+    // outlineUnder: the outline drawn under the number, not over it (a complex die's long thin text would be lost in it)
+    private static void DrawBig(DrawingContext context, DiePose die, Point center, Color color, IBrush numberBrush, double r, bool outlineUnder = false)
+    {
+        var big = Text(die.Faces.BigText, r * (die.Faces.BigText.Length > 3 ? 0.5 : 0.75), numberBrush);
+        var at = new Point(center.X - big.Width / 2, center.Y - big.Height / 2);
+        if (big.BuildGeometry(at) is not { } geometry) return;
+        var outline = new Pen(new SolidColorBrush(Shade(color, 0.35)), Math.Max(1, r * 0.06), lineJoin: outlineUnder ? PenLineJoin.Round : PenLineJoin.Miter);
+        if (!outlineUnder) context.DrawGeometry(numberBrush, outline, geometry);
+        else
+        {
+            context.DrawGeometry(null, outline, geometry);
+            context.DrawGeometry(numberBrush, null, geometry);
+        }
+    }
+
+
+
+    // a complex die (Duoprism): its edges (one geometry per colour and depth band, far ones faint), the faces each part
+    // landed on filled in once it has, and each face's number (unless too small to read)
+    private static void DrawComplex(DrawingContext context, DiePose die, ComplexFaces complex, Tumble tumble, Point center, Color color, IBrush numberBrush, double r, double scale)
+    {
+        const int bands = 6;
+        var (p, q) = (complex.Real.Edges, complex.Imaginary.Edges);
+        var other = Color.Parse(Duoprism.ImaginaryColor);
+        var (corners, realNumbers, imaginaryNumbers) = Duoprism.Project(complex, tumble);
+        Point On(Duoprism.Point2 v) => new(center.X + v.X * r, center.Y + v.Y * r);
+        var points = corners.Select(On).ToArray();
+        Duoprism.Point2 Corner(int j, int k) => corners[j % p * q + k % q];
+        var (lo, hi) = (corners.Min(c => c.Depth), corners.Max(c => c.Depth));
+        double Near(double depth) => (depth - lo) / Math.Max(1e-6, hi - lo);
+
+        // the faces each part landed on: a real face is the imaginary polygon at both ends of its edge, and the other way round
+        void Fill(IEnumerable<Point> ring, Color fill)
+        {
+            var geometry = new StreamGeometry();
+            using (var g = geometry.Open())
+            {
+                var first = true;
+                foreach (var point in ring)
+                {
+                    if (first) g.BeginFigure(point, true);
+                    else g.LineTo(point);
+                    first = false;
+                }
+                g.EndFigure(true);
+            }
+            context.DrawGeometry(new SolidColorBrush(fill, 0.28), null, geometry);
+        }
+        if (tumble.RealDown)
+            foreach (var j in new[] { complex.Real.Landed, complex.Real.Landed + 1 }) Fill(Enumerable.Range(0, q).Select(k => points[j % p * q + k]), color);
+        if (tumble.ImaginaryDown)
+            foreach (var k in new[] { complex.Imaginary.Landed, complex.Imaginary.Landed + 1 }) Fill(Enumerable.Range(0, p).Select(j => points[j * q + k % q]), other);
+
+        // its edges: the real polygon's in its colour, the imaginary one's in theirs
+        var geometries = Enumerable.Range(0, bands * 2).Select(_ => new StreamGeometry()).ToArray();
+        var drawing = geometries.Select(g => g.Open()).ToArray();
+        int Band(Duoprism.Point2 a, Duoprism.Point2 b) => Math.Min(bands - 1, (int)(Near((a.Depth + b.Depth) / 2) * bands));
+        for (var j = 0; j < p; j++)
+            for (var k = 0; k < q; k++)
+            {
+                var (at, real, imaginary) = (Corner(j, k), Corner(j + 1, k), Corner(j, k + 1));
+                var g = drawing[Band(at, real) * 2];
+                g.BeginFigure(On(at), false); g.LineTo(On(real)); g.EndFigure(false);
+                g = drawing[Band(at, imaginary) * 2 + 1];
+                g.BeginFigure(On(at), false); g.LineTo(On(imaginary)); g.EndFigure(false);
+            }
+        for (var i = 0; i < geometries.Length; i++)
+        {
+            drawing[i].Dispose();
+            var near = (i / 2 + 0.5) / bands;
+            var pen = new Pen(new SolidColorBrush(i % 2 == 1 ? other : color, 0.3 + 0.7 * near), Math.Max(1, r * 0.035 * (0.7 + 0.6 * near)), lineCap: PenLineCap.Round);
+            context.DrawGeometry(null, pen, geometries[i]);
+        }
+
+        // each face's number, far ones first
+        var numbers = realNumbers.Select((v, e) => (At: v, Text: complex.Real.Number(e), Color: color))
+            .Concat(imaginaryNumbers.Select((v, e) => (At: v, Text: complex.Imaginary.Number(e) is { Length: > 0 } n ? n + "i" : "", Color: other)))
+            .Where(n => n.Text != "").OrderBy(n => n.At.Depth);
+        foreach (var (at, text, edge) in numbers)
+        {
+            var size = r * Duoprism.Scale * (0.17 + 0.13 * at.Near);
+            if (size / scale < 6) continue;
+            using var faded = context.PushOpacity(0.3 + 0.7 * Near(at.Depth));
+            var label = Text(text, size, numberBrush);
+            var point = On(at);
+            if (label.BuildGeometry(new Point(point.X - label.Width / 2, point.Y - label.Height / 2)) is { } geometry)
+            {
+                context.DrawGeometry(null, new Pen(new SolidColorBrush(edge), Math.Max(1, size * 0.2), lineJoin: PenLineJoin.Round), geometry);
+                context.DrawGeometry(numberBrush, null, geometry);
+            }
+        }
+    }
+
+
+
+    // a die that isn't convex (a d0's 0, a d1's strip): its faces towards the viewer, the farthest first, so near parts
+    // cover far ones; each edged in its own colour so the seams between faces don't show. Its numbers are drawn just
+    // after the faces around them
+    private static void DrawMesh(DrawingContext context, DiePose die, Point middle, Point[] corners, Color color, IBrush numberBrush, V3 light, double r, double scale)
+    {
+        var faces = die.Shape.Faces.Select(f => (Face: f, Z: die.Turn.Apply(f.Center).Z, Normal: die.Turn.Apply(f.Normal), Number: false))
+            .Where(f => f.Normal.Z > 1e-3).ToList();
+        var order = faces.Concat(faces.Where(f => f.Face.Label > 0 && f.Normal.Z >= 0.3).Select(f => f with { Z = f.Z + 0.12, Number = true })).OrderBy(f => f.Z);
+        foreach (var (face, _, normal, number) in order)
+        {
+            if (number)
+            {
+                var text = die.Faces.TextOf(face.Label);
+                var size = face.Size * r * DiceNumbers.SizeFor(text);
+                if (size / scale < 6) continue;
+                var label = Text(text, size, numberBrush);
+                var center = die.Turn.Apply(face.Center);
+                var (right, up) = (die.Turn.Apply(face.Right), die.Turn.Apply(face.Up));
+                using (context.PushTransform(new Matrix(right.X, right.Y, -up.X, -up.Y, middle.X + center.X * r, middle.Y + center.Y * r)))
                     context.DrawText(label, new Point(-label.Width / 2, -label.Height / 2));
                 continue;
             }
 
-            var lit = Math.Max(0, side * normal.Dot(light));
-            var brush = new SolidColorBrush(Shade(color, 0.5 + 0.5 * lit));
+            var brush = new SolidColorBrush(Shade(color, 0.5 + 0.5 * Math.Max(0, normal.Dot(light))));
             var geometry = new StreamGeometry();
             using (var g = geometry.Open())
             {
@@ -501,6 +622,19 @@ public sealed class DicePreview : Control
             }
             context.DrawGeometry(brush, new Pen(brush, Math.Max(1, r * 0.02), lineJoin: PenLineJoin.Round), geometry);
         }
+    }
+
+
+
+    // a d0: just its 0 in the number colour, about as big as a coin's number, turned with its puck (which isn't drawn)
+    private static void DrawGlyph(DrawingContext context, DiePose die, string glyph, Point center, Color color, double r)
+    {
+        var x = die.Turn.Apply(new V3(1, 0, 0));
+        var brush = new SolidColorBrush(color);
+        var text = Text(glyph, r * 0.6, brush);
+        using (context.PushTransform(Matrix.CreateRotation(Math.Atan2(x.Y, x.X)) * Matrix.CreateTranslation(center.X, center.Y)))
+            if (text.BuildGeometry(new Point(-text.Width / 2, -text.Height / 2)) is { } geometry)
+                context.DrawGeometry(brush, new Pen(new SolidColorBrush(Shade(color, 0.35)), Math.Max(1, r * 0.05), lineJoin: PenLineJoin.Round), geometry);
     }
 
 

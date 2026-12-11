@@ -173,25 +173,26 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     public async Task<DiceResult> RollDiceAsync(string dice, DiceRoll? roll = null)
     {
         var changes = roll == null ? null : new DiceChanges(
-            roll.Dice?.Select(d => new DieData { Sides = d.Sides, Color = d.Color ?? "", NumberColor = d.NumberColor ?? "" }).ToList(),
+            roll.Dice?.Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces, Color = d.Color ?? "", NumberColor = d.NumberColor ?? "" }).ToList(),
             roll.RollSeconds, roll.ShowSeconds, roll.DieSize, roll.Color, roll.NumberColor, roll.BoardWidth, roll.BoardHeight, roll.ShowTotal,
             roll.HitSound, roll.LandSound, roll.HitVolume, roll.LandVolume, roll.OutputDevice);
         SetStartDelay(dice, roll?.StartDelay);
         var starts = roll?.WhenStarts == null ? null : Later($"dice '{dice.Trim()}' when starts", roll.WhenStarts);
-        var (outcome, rolls) = await Ended<IReadOnlyList<int>>(done => RollDice(dice, changes, roll?.Label ?? DefaultLabel, starts, done));
+        var (outcome, (rolls, imaginary)) = await Ended<(IReadOnlyList<double>, IReadOnlyList<double>)>(done => RollDice(dice, changes, roll?.Label ?? DefaultLabel, starts, done));
         rolls ??= []; // ignored (the widget is off): none
-        return new(outcome, rolls, rolls.Sum());
+        imaginary ??= [];
+        return new(outcome, rolls, rolls.Sum()) { ImaginaryRolls = imaginary, ImaginaryTotal = Math.Round(imaginary.Sum(), Die.MaxPlaces) };
     }
 
 
 
-    // ended gets how it ended and each die's number (empty unless it finished; on the UI thread). Gives whether it was
-    // queued (false: the widget is off)
-    public bool RollDice(string dice, DiceChanges? changes, string label, Action? starts, Action<RunOutcome, IReadOnlyList<int>> ended) => UiThread.Run<bool>(() =>
+    // ended gets how it ended and each die's number and imaginary part (empty unless it finished, the imaginary parts
+    // unless it had complex dice; on the UI thread). Gives whether it was queued (false: the widget is off)
+    public bool RollDice(string dice, DiceChanges? changes, string label, Action? starts, Action<RunOutcome, (IReadOnlyList<double>, IReadOnlyList<double>)> ended) => UiThread.Run<bool>(() =>
     {
         DiceRun? run = null;
         run = Find<DiceWidget>(dice, WidgetKind.Dice).TryQueueRoll(changes, label, out var error, starts,
-            outcome => ended(outcome, outcome == RunOutcome.Finished && run != null ? run.Rolls : []));
+            outcome => ended(outcome, outcome == RunOutcome.Finished && run != null ? (run.Rolls, run.ImaginaryRolls) : ([], [])));
         if (error != "") throw Error(error);
         return run != null;
     });
@@ -201,7 +202,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     public DiceResult GetDiceResult(string dice) => UiThread.Run<DiceResult>(() =>
     {
         var found = Find<DiceWidget>(dice, WidgetKind.Dice);
-        return new(RunOutcome.Finished, found.LastRolls.ToList(), found.LastTotal);
+        return new(RunOutcome.Finished, found.LastRolls.ToList(), found.LastTotal) { ImaginaryRolls = found.LastImaginaryRolls.ToList(), ImaginaryTotal = found.LastImaginaryTotal };
     });
 
 

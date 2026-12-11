@@ -365,17 +365,21 @@ public sealed class WidgetManager : IDisposable
 
     // a roll: the board, every die's shape (once per number of sides: its corners, and each face's corners, number and
     // directions), each die's numbers and path (x, y, height and turn, flattened, every DiceMotion.SampleSeconds), how
-    // far in it is.
+    // far in it is. A complex die has no shape: its two parts (corners, each edge's number, the edge it lands on, when) and its
+    // tumble instead (its path's turn is each part's turn and how far through its tumble it is).
     // The page works out where each die is and how it's turned the same way DiceWidget.Frame does
     private static JsonObject DiceJson(DiceRun run)
     {
         var motion = run.Motion!;
         static JsonArray Vector(V3 v) => [Math.Round(v.X, 4), Math.Round(v.Y, 4), Math.Round(v.Z, 4)];
         var shapes = new JsonObject();
-        foreach (var shape in motion.Dice.Select(d => d.Shape).Distinct())
+        foreach (var shape in motion.Dice.Where(d => d.Faces.Complex == null).Select(d => d.Shape).Distinct())
             shapes[shape.Sides.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
             {
-                ["surface"] = shape.IsSurface,
+                ["mesh"] = shape.IsMesh,
+                ["glyph"] = shape.Glyph,
+                ["smooth"] = shape.SmoothRim,
+                ["size"] = Math.Round(shape.Size, 4),
                 ["vertices"] = new JsonArray([.. shape.Vertices.Select(v => (JsonNode)Vector(v))]),
                 ["faces"] = new JsonArray([.. shape.Faces.Select(f => (JsonNode)new JsonObject
                 {
@@ -397,20 +401,47 @@ public sealed class WidgetManager : IDisposable
             ["shapes"] = shapes,
             ["dice"] = new JsonArray([.. motion.Dice.Select(d => (JsonNode)new JsonObject
             {
-                ["sides"] = d.Shape.Sides,
-                ["result"] = d.Result,
-                ["color"] = DiceWidget.ColorOf(d.Color, run.Color),
-                ["numberColor"] = DiceWidget.ColorOf(d.NumberColor, run.NumberColor),
-                ["shown"] = d.Shown,
-                ["big"] = DiceNumbers.IsBig(d.ShowBig, d.Shape.Sides),
+                ["shape"] = d.Shape.Sides,
+                ["negative"] = d.Faces.IsNegative,
+                ["color"] = DiceWidget.ColorFor(d.Faces, d.Color, run.Color),
+                ["numberColor"] = DiceWidget.ColorFor(d.Faces, d.NumberColor, run.NumberColor),
+                // only the faces that don't say their own number (the rest the page writes itself)
+                ["texts"] = new JsonObject([.. d.Faces.Labels.Keys
+                    .Select(l => KeyValuePair.Create(l.ToString(System.Globalization.CultureInfo.InvariantCulture), (JsonNode?)d.Faces.TextOf(l)))]),
+                ["bigText"] = d.Faces.BigText,
+                ["big"] = d.IsBig,
+                ["complex"] = d.Faces.Complex is { } complex ? ComplexJson(complex) : null,
                 ["path"] = new JsonArray([.. d.Path.Select((v, i) => (JsonNode)Math.Round(v, i % DieRoll.Stride < 3 ? 2 : 4))]),
             })]),
             ["sampleMs"] = DiceMotion.SampleSeconds * 1000,
             ["lengthMs"] = motion.Seconds * 1000,
             ["showMs"] = run.ShowSeconds * 1000,
-            ["total"] = run.ShowTotal && motion.Dice.Count > 1 ? motion.Total : null,
+            ["total"] = run.ShowTotal && motion.Dice.Count > 1 ? motion.TotalText : null,
             ["elapsedMs"] = run.Elapsed.TotalMilliseconds,
             ["paused"] = run.IsPaused, // frozen there until it's sent again
+        };
+    }
+
+
+
+    // a complex die's two parts and its tumble
+    private static JsonObject ComplexJson(ComplexFaces complex)
+    {
+        static JsonObject Part(DicePart part) => new()
+        {
+            ["corners"] = new JsonArray([.. part.Shape.Corners.Select(c => (JsonNode)new JsonArray(Math.Round(c.X, 4), Math.Round(c.Y, 4)))]),
+            ["numbers"] = new JsonArray([.. Enumerable.Range(0, part.Edges).Select(e => (JsonNode)part.Number(e))]),
+            ["landed"] = part.Landed,
+            ["settleMs"] = Math.Round(part.SettleSeconds * 1000),
+        };
+        return new()
+        {
+            ["real"] = Part(complex.Real),
+            ["imaginary"] = Part(complex.Imaginary),
+            ["tumbles"] = new JsonArray([.. complex.Tumbles.Select(n => (JsonNode)n)]),
+            ["yaw"] = Math.Round(complex.Yaw, 4),
+            ["spin"] = Math.Round(complex.Spin, 4),
+            ["color"] = Duoprism.ImaginaryColor,
         };
     }
 

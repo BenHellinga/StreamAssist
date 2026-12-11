@@ -295,39 +295,125 @@ public sealed record PlinkoResult(RunOutcome Outcome, IReadOnlyList<string> Buck
 
 
 /// <summary>
-/// One die: how many sides (0 to <see cref="MaxSides"/>, each a real face of its shape: a d0 is a coin with a sad face that always rolls 0, a d1 a Möbius strip that always rolls 1, a coin, a prism, the usual
-/// d4-d20, d10-style dice up to d24, then rounder and rounder ones) and its colours (like #FF8800; empty: the widget's).
-/// A plain number works too, e.g. <c>[6, 6, 20]</c>.
+/// One die: how many sides (up to <see cref="MaxSides"/> either way, each a real face of its shape: a d0 is a 0 that slides
+/// about and always rolls 0, a d1 a Möbius strip that always rolls 1, a coin, a prism, the usual d4-d20, d10-style dice up
+/// to d24, then rounder and rounder ones) and its colours (like #FF8800; empty: the widget's). A die with decimal places
+/// (Places: 1 for 5.5 or 20.0, 2 for 20.05) rolls anywhere from 1 to its sides in steps of those places, on the next die up
+/// (a d5.5 is a d6), balancing on the edge between two numbers (3.2: mostly on the 3, a fifth of the way to the 4).
+/// Negative sides (-6) roll a negative number and are drawn inverted. A plain number works too, e.g. <c>[6, 6, 20]</c>.
+/// <para>
+/// A complex die (Imaginary not 0, e.g. <c>new Die(6, Imaginary: 4)</c>, notation "d(6+4i)") rolls a real number and an
+/// imaginary one at once: a 4D shape, the real part's flat die times the imaginary one's, each rolling under its own
+/// gravity (a polygon; 2 sides: a coin; 1: a circle that always rolls 1). Each part has 1 to <see cref="MaxComplexSides"/>
+/// sides either way (negative: that part rolls negative) and its own decimal places (ImaginaryPlaces for the imaginary
+/// one); complex dice only bump into each other.
+/// </para>
 /// </summary>
-public sealed record Die(int Sides, string Color = "", string NumberColor = "")
+public sealed record Die(double Sides, string Color = "", string NumberColor = "", int Places = 0, double Imaginary = 0, int ImaginaryPlaces = 0)
 {
-    /// <summary>The most sides a die can have.</summary>
+    /// <summary>The most sides a die can have (either way).</summary>
     public const int MaxSides = 1000;
+
+    /// <summary>The most decimal places a die can have.</summary>
+    public const int MaxPlaces = 6;
 
     /// <summary>The most dice in one roll.</summary>
     public const int MaxDice = 100;
 
+    /// <summary>The most sides each part of a complex die can have (either way).</summary>
+    public const int MaxComplexSides = 10;
+
+    /// <summary>The most complex dice in one roll.</summary>
+    public const int MaxComplexDice = 10;
+
+    /// <summary>Whether it's a complex die (it has an imaginary part).</summary>
+    public bool IsComplex => Imaginary != 0;
+
     public static implicit operator Die(int sides) => new(sides);
+    public static implicit operator Die(double sides) => new(sides);
 
     /// <summary>
-    /// Dice from notation like "4d6 2d20" or "d8, 3d10" (the count is 1 when left out), with the widget's colours.
-    /// Anything else, or too many dice or sides, throws a <see cref="StreamAssistException"/> saying what's wrong.
+    /// Dice from notation like "4d6 2d20", "d8, 3d10", "1d-6" (negative), "2d5.5" (decimal; the count is 1 when left
+    /// out) or "2d(6+4i)" (complex: "d(5.5-4i)", "d(-6+4.5i)", "d(-10-10i)"), with the widget's colours. Anything else, or too many
+    /// dice or sides, throws a <see cref="StreamAssistException"/> saying what's wrong.
     /// </summary>
     public static IReadOnlyList<Die> Parse(string notation)
     {
         var dice = new List<Die>();
-        foreach (var part in notation.Split([' ', ',', '+'], StringSplitOptions.RemoveEmptyEntries))
+        var complex = 0;
+        foreach (var part in Parts(notation))
         {
             var at = part.IndexOfAny(['d', 'D']);
             var count = 1;
-            if (at < 0 || (at > 0 && !int.TryParse(part[..at], out count)) || !int.TryParse(part[(at + 1)..], out var sides))
+            if (at < 0 || (at > 0 && !int.TryParse(part[..at], out count)))
+                throw new StreamAssistException($"'{part}' isn't dice like 2d6");
+            var text = part[(at + 1)..];
+            double sides, imaginary = 0;
+            int places, imaginaryPlaces = 0;
+            if (text.StartsWith('('))
+            {
+                // complex: (real ± imaginary i)
+                var sign = text.Length > 2 ? text.IndexOfAny(['+', '-'], 2) : -1;
+                if (!text.EndsWith("i)", StringComparison.OrdinalIgnoreCase) || sign < 0
+                    || !TryNumber(text[1..sign], out sides, out places) || !TryNumber(text[sign..^2], out imaginary, out imaginaryPlaces))
+                    throw new StreamAssistException($"'{part}' isn't a complex die like d(6+4i)");
+                if (imaginary == 0) throw new StreamAssistException($"'{part}': each part of a complex die has at least 1 side");
+            }
+            else if (!TryNumber(text, out sides, out places))
                 throw new StreamAssistException($"'{part}' isn't dice like 2d6");
             if (count < 1) throw new StreamAssistException($"'{part}' has no dice");
-            if (sides < 0 || sides > MaxSides) throw new StreamAssistException($"'{part}': dice have 0 to {MaxSides} sides");
             if (dice.Count + count > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
-            for (var i = 0; i < count; i++) dice.Add(new Die(sides));
+            if (Problem(sides, places, imaginary, imaginaryPlaces) is { Length: > 0 } problem) throw new StreamAssistException($"'{part}': {problem}");
+            for (var i = 0; i < count; i++) dice.Add(new Die(sides, Places: places, Imaginary: imaginary, ImaginaryPlaces: imaginaryPlaces));
+            if (imaginary != 0 && (complex += count) > MaxComplexDice) throw new StreamAssistException($"more than {MaxComplexDice} complex dice");
         }
         return dice.Count > 0 ? dice : throw new StreamAssistException("no dice given");
+    }
+
+    /// <summary>
+    /// What's wrong with a die with that many sides and decimal places ("" if nothing); with an imaginary part, what's
+    /// wrong with it as a complex die.
+    /// </summary>
+    public static string Problem(double sides, int places = 0, double imaginary = 0, int imaginaryPlaces = 0)
+    {
+        if (imaginary == 0) return PartProblem(sides, places, MaxSides);
+        if (PartProblem(sides, places, MaxComplexSides) is { Length: > 0 } real) return real;
+        if (PartProblem(imaginary, imaginaryPlaces, MaxComplexSides) is { Length: > 0 } other) return other;
+        return Math.Abs(sides) < 1 || Math.Abs(imaginary) < 1 ? "each part of a complex die has at least 1 side" : "";
+    }
+
+    private static string PartProblem(double sides, int places, int most) =>
+        double.IsNaN(sides) || Math.Abs(sides) > most ? (most == MaxSides ? $"dice have up to {MaxSides} sides either way" : $"each part of a complex die has up to {most} sides either way")
+        : places is < 0 or > MaxPlaces ? $"dice have up to {MaxPlaces} decimal places"
+        : Math.Abs(sides * Math.Pow(10, places) - Math.Round(sides * Math.Pow(10, places))) > 1e-6 ? $"{sides} has more than {places} decimal places"
+        : places > 0 && Math.Abs(sides) <= 1 ? "a decimal die needs more than 1 side"
+        : "";
+
+    // a number of sides as written, and its decimal places as written (20.0 has 1, 20.05 has 2)
+    private static bool TryNumber(string text, out double value, out int places)
+    {
+        places = text.Contains('.') ? text.Length - text.IndexOf('.') - 1 : 0;
+        return double.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint,
+            System.Globalization.CultureInfo.InvariantCulture, out value);
+    }
+
+    // notation split at spaces, commas and pluses, except inside brackets (a complex die's)
+    private static List<string> Parts(string notation)
+    {
+        var parts = new List<string>();
+        var (start, depth) = (0, 0);
+        for (var i = 0; i <= notation.Length; i++)
+        {
+            var c = i < notation.Length ? notation[i] : ' ';
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && c is ' ' or ',' or '+')
+            {
+                if (i > start) parts.Add(notation[start..i]);
+                start = i + 1;
+            }
+        }
+        return parts;
     }
 }
 
@@ -373,8 +459,24 @@ public sealed class DiceRoll
 
 
 
-/// <summary>How a roll ended, each die's number (in the order the dice were given) and their total (empty and 0 unless it finished).</summary>
-public sealed record DiceResult(RunOutcome Outcome, IReadOnlyList<int> Rolls, int Total);
+/// <summary>
+/// How a roll ended, each die's number (in the order the dice were given) and their total (empty and 0 unless it
+/// finished). Complex dice's real parts are in Rolls and Total, their imaginary parts in ImaginaryRolls (every die's,
+/// 0 for the rest) and ImaginaryTotal; TotalText writes it out ("12 + 7i", or "12" with no complex dice).
+/// </summary>
+public sealed record DiceResult(RunOutcome Outcome, IReadOnlyList<double> Rolls, double Total)
+{
+    /// <summary>Each die's imaginary part, in the order the dice were given (empty with no complex dice).</summary>
+    public IReadOnlyList<double> ImaginaryRolls { get; init; } = [];
+
+    public double ImaginaryTotal { get; init; }
+
+    /// <summary>The total as it's shown: "12 + 7i", "12 - 7i", or "12" with no complex dice.</summary>
+    public string TotalText => ImaginaryRolls.Count == 0 ? Number(Total)
+        : $"{Number(Total)} {(ImaginaryTotal < 0 ? "-" : "+")} {Number(Math.Abs(ImaginaryTotal))}i";
+
+    private static string Number(double value) => Math.Round(value, Die.MaxPlaces).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+}
 
 
 
