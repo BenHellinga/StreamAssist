@@ -29,8 +29,9 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase, ICommitOnLeave
     [ObservableProperty] private bool _isEmpty; // next and stop dimmed
     [ObservableProperty] private bool _isPaused; // pause shows play
     [ObservableProperty] private bool _isDisabled; // add to queue dimmed: it'd be ignored
-    [ObservableProperty] private bool _isParametersOpen;
-    [ObservableProperty] private string _input;
+    [ObservableProperty] private bool _isSettingsOpen; // the widget's own settings show (Start Delay, and its kind's)
+    [ObservableProperty] private bool _isParametersOpen; // what each run starts from shows
+    [ObservableProperty] private string _input; // a clip's channel (its Parameters)
     [ObservableProperty] private string _startSecondsInput;
 
 
@@ -40,9 +41,6 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase, ICommitOnLeave
 
 
     public WidgetQueueListViewModel List { get; }
-    public bool HasParameters { get; }
-    public string InputPlaceholder { get; } // empty: no box
-    public bool HasInput => InputPlaceholder != "";
 
 
 
@@ -50,14 +48,12 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase, ICommitOnLeave
 
 
 
-    public WidgetQueueViewModel(QueueWidget widget, string runningText, Action<string> add, bool hasParameters = true, string inputPlaceholder = "")
+    public WidgetQueueViewModel(QueueWidget widget, string runningText, Action<string> add)
     {
         _widget = widget;
         _add = add;
         _input = "";
         _startSecondsInput = Format(widget.StartSeconds);
-        HasParameters = hasParameters;
-        InputPlaceholder = inputPlaceholder;
         List = new(widget, runningText);
         Sync();
 
@@ -87,6 +83,10 @@ public sealed partial class WidgetQueueViewModel : ViewModelBase, ICommitOnLeave
 
     // the typed input is kept, for another
     [RelayCommand] private void OnAddPressed() => _add(Input);
+
+
+
+    [RelayCommand] private void OnSettingsTogglePressed() => IsSettingsOpen = !IsSettingsOpen;
 
 
 

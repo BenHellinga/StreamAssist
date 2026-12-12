@@ -82,6 +82,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private DiscordManager _discordManager;
     private DataStore _dataStore;
     private DashboardSaveManager _dashboardSaveManager;
+    private readonly UndoHistory _undoHistory;
     private TimerManager _timerManager;
     private AppStartedManager _appStartedManager;
     private ThemeManager _themeManager;
@@ -249,6 +250,17 @@ public partial class MainWindowViewModel : ViewModelBase
         GlobalContext.WidgetsComponentModel = _widgetsComponentModel;
         GlobalContext.ScriptsComponentModel = _scriptsComponentModel;
 
+        // Ctrl+Z / Ctrl+Y: every tab's configs, from as they were loaded
+        _undoHistory = new();
+        _undoHistory.Track(_inputComponentModel.ListModel.Configs);
+        _undoHistory.Track(_chatbotComponentModel.ChatConfigs);
+        _undoHistory.Track(_chatbotComponentModel.EventsConfigs);
+        _undoHistory.Track(_dashboardComponentModel.Configs);
+        _undoHistory.Track(_widgetsComponentModel.Configs);
+        _undoHistory.Track(_scriptsComponentModel.Configs);
+        _undoHistory.Track(_themeComponentModel.Configs);
+        GlobalContext.UndoHistory = _undoHistory;
+
         // the App Started event, once the startup connection attempts are over (set up last, it uses the managers)
 
         _appStartedManager = new(_chatbotComponentModel, () =>
@@ -409,8 +421,17 @@ public partial class MainWindowViewModel : ViewModelBase
 
 
 
+    public void Undo() => _undoHistory.Undo();
+
+
+
+    public void Redo() => _undoHistory.Redo();
+
+
+
     public override void Dispose()
     {
+        _undoHistory.Dispose();
         _windowLayoutModel.SelectedTabChanged -= OnLayoutSelectedTabChanged;
         JsonFileStore.BrokenChanged -= OnFileBrokenChanged;
 

@@ -6,26 +6,51 @@
              xmlns:ui="using:StreamAssist.Components.Widgets.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- a Clip's settings (a label and a box per row), its Queue heading (Add to Queue plays a random clip of the channel
-         typed beside it), a divider, its queue; then a divider and its preview. Laid out like the other widgets: the
-         vertical divider runs the body's full height, both sides pad ContentPadding -->
+    <!-- a Clip's Settings ▸ (Max Length; Top: a clip is picked from this many of the channel's most viewed, 1 to 100)
+         and Parameters ▸ (the channel), its Queue row, a divider, its queue. Padded ContentPadding -->
 
-    <Grid ColumnDefinitions="Auto,Auto,*">
+    <Grid>
 
         <!-- the left column: its settings and Queue heading padded, a divider edge to edge, then its queue padded -->
         <StackPanel Grid.Column="0" VerticalAlignment="Top">
             <StackPanel Spacing="{DynamicResource MediumVerticalGap}" Margin="{s:Gap PadAll}">
-                <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto"
-                      RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                <!-- Settings: the widget's own; Parameters: what every Add to Queue (and a script's run) starts from, a
+                     script's changes are saved there -->
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                    <Button Command="{Binding Queue.SettingsTogglePressedCommand}" VerticalAlignment="Center">
+                        <Panel>
+                            <TextBlock Text="Settings ▸" IsVisible="{Binding !Queue.IsSettingsOpen}"/>
+                            <TextBlock Text="Settings ▾" IsVisible="{Binding Queue.IsSettingsOpen}"/>
+                        </Panel>
+                    </Button>
+                    <Button Command="{Binding Queue.ParametersTogglePressedCommand}" VerticalAlignment="Center">
+                        <Panel>
+                            <TextBlock Text="Parameters ▸" IsVisible="{Binding !Queue.IsParametersOpen}"/>
+                            <TextBlock Text="Parameters ▾" IsVisible="{Binding Queue.IsParametersOpen}"/>
+                        </Panel>
+                    </Button>
+                </StackPanel>
 
+                <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto" IsVisible="{Binding Queue.IsSettingsOpen}"
+                      RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
                     <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Max Length (s):" VerticalAlignment="Center"/>
                     <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding MaxSecondsInput}" HorizontalAlignment="Left"
                              MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="Empty: any length"/>
-
-                    <!-- a clip is picked from this many of the channel's most viewed (1 to 100) -->
                     <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Top:" VerticalAlignment="Center"/>
                     <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding TopInput}" HorizontalAlignment="Left"
                              MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                    <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Start Delay (s):" VerticalAlignment="Center"/>
+                    <!-- how long each run shows (a wheel's new options, a board's new buckets) before it goes -->
+                    <TextBox Grid.Row="2" Grid.Column="1" Classes="Commit" DataContext="{Binding Queue}" x:DataType="ui:WidgetQueueViewModel"
+                             Text="{Binding StartSecondsInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                </Grid>
+
+                <!-- Parameters: the channel Add to Queue picks a random clip of (kept for another) -->
+                <Grid ColumnDefinitions="Auto,Auto" IsVisible="{Binding Queue.IsParametersOpen}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBlock Grid.Column="0" Classes="Label Colon" Text="Channel:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Column="1" DataContext="{Binding Queue}" x:DataType="ui:WidgetQueueViewModel" Text="{Binding Input}" HorizontalAlignment="Left"
+                             PlaceholderText="A Twitch channel" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
                 </Grid>
 
                 <ContentControl Content="{Binding Queue}"/>
@@ -35,12 +60,6 @@
 
             <ContentControl Content="{Binding Queue.List}" Margin="{s:Gap PadAll}"/>
         </StackPanel>
-
-        <Border Grid.Column="1" Classes="VerticalDivider"/>
-
-        <!-- the preview: blank, or the playing clip's still, fitted to the room at the left (like the others' previews) -->
-        <Image Grid.Column="2" Source="{Binding Preview}" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="{s:Gap PadAll}"
-               MinWidth="{DynamicResource WidgetPreviewMinWidth}" MinHeight="{DynamicResource WidgetPreviewMinHeight}"/>
 
     </Grid>
 

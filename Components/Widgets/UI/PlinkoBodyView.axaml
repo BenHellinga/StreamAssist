@@ -6,23 +6,43 @@
              xmlns:ui="using:StreamAssist.Components.Widgets.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- a Plinko's board setting (Max Balls), its Queue heading, its drops' settings under Parameters (a label and a box
-         per row, a sound's Browse… right after its box; its buckets under a subheading), a divider, its queue; then a
-         divider and its preview. The vertical divider runs the body's full height, both sides pad ContentPadding -->
+    <!-- a Plinko's Settings ▸ (the board's own: Max Balls) and Parameters ▸ (its drops' settings, a label and a box per
+         row, a sound's Browse… right after its box; its buckets under a subheading), its Queue row, a divider, its queue.
+         Padded ContentPadding -->
 
-    <Grid ColumnDefinitions="Auto,Auto,*">
+    <Grid>
 
         <!-- the left column: its settings and Queue heading padded, a divider edge to edge, then its queue padded -->
         <StackPanel Grid.Column="0" VerticalAlignment="Top">
             <StackPanel Spacing="{DynamicResource MediumVerticalGap}" Margin="{s:Gap PadAll}">
-                <!-- the board's own (not a drop's): the most balls on it at once -->
-                <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
-                    <TextBlock Grid.Column="0" Classes="Label Colon" Text="Max Balls:" VerticalAlignment="Center"/>
-                    <TextBox Grid.Column="1" Classes="Commit" Text="{Binding MaxBallsInput}" HorizontalAlignment="Left"
-                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="Empty: no limit"/>
-                </Grid>
+                <!-- Settings: the widget's own; Parameters: what every Add to Queue (and a script's run) starts from, a
+                     script's changes are saved there -->
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                    <Button Command="{Binding Queue.SettingsTogglePressedCommand}" VerticalAlignment="Center">
+                        <Panel>
+                            <TextBlock Text="Settings ▸" IsVisible="{Binding !Queue.IsSettingsOpen}"/>
+                            <TextBlock Text="Settings ▾" IsVisible="{Binding Queue.IsSettingsOpen}"/>
+                        </Panel>
+                    </Button>
+                    <Button Command="{Binding Queue.ParametersTogglePressedCommand}" VerticalAlignment="Center">
+                        <Panel>
+                            <TextBlock Text="Parameters ▸" IsVisible="{Binding !Queue.IsParametersOpen}"/>
+                            <TextBlock Text="Parameters ▾" IsVisible="{Binding Queue.IsParametersOpen}"/>
+                        </Panel>
+                    </Button>
+                </StackPanel>
 
-                <ContentControl Content="{Binding Queue}"/>
+                <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto" IsVisible="{Binding Queue.IsSettingsOpen}"
+                      RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Max Balls:" VerticalAlignment="Center"/>
+                    <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding MaxBallsInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="Empty: no limit"/>
+                    <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Start Delay (s):" VerticalAlignment="Center"/>
+                    <!-- how long each run shows (a wheel's new options, a board's new buckets) before it goes -->
+                    <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" DataContext="{Binding Queue}" x:DataType="ui:WidgetQueueViewModel"
+                             Text="{Binding StartSecondsInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                </Grid>
 
                 <!-- Parameters: the run settings every Add to Queue (and a script's run) starts from; a script's changes are saved here -->
                 <StackPanel Spacing="{DynamicResource MediumVerticalGap}" IsVisible="{Binding Queue.IsParametersOpen}">
@@ -94,18 +114,14 @@
                          handle to reorder, a bucket's weight is how wide it is -->
                     <ContentControl Content="{Binding Buckets}"/>
                 </StackPanel>
+
+                <ContentControl Content="{Binding Queue}"/>
             </StackPanel>
 
             <Border Classes="Divider"/>
 
             <ContentControl Content="{Binding Queue.List}" Margin="{s:Gap PadAll}"/>
         </StackPanel>
-
-        <Border Grid.Column="1" Classes="VerticalDivider"/>
-
-        <ui:PlinkoPreview Grid.Column="2" Margin="{s:Gap PadAll}"
-                          MinWidth="{DynamicResource WidgetPreviewMinWidth}" MinHeight="{DynamicResource WidgetPreviewMinHeight}"
-                          Frame="{Binding PreviewFrame}"/>
 
     </Grid>
 

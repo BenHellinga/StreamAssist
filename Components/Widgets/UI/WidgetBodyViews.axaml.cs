@@ -17,6 +17,16 @@ public partial class MicBounceBodyView : ViewBase
 
 
 
+public partial class MeterBodyView : ViewBase
+{
+    public MeterBodyView()
+    {
+        InitializeComponent();
+    }
+}
+
+
+
 public partial class WheelBodyView : ViewBase
 {
     public WheelBodyView()
@@ -93,31 +103,5 @@ public partial class ImagePartyBodyView : ViewBase
     {
         InitializeComponent();
     }
-
-
-
-    // the bind box (its DataContext is the bind box's view model): a binding dropped on it, clicked to edit below
-
-
-
-    private void OnDragOver(object? sender, DragEventArgs e) => DropBehaviorHandler.OnDragOver((sender as Control)?.DataContext, e, sender as Border);
-
-
-
-    private void OnDragLeave(object? sender, DragEventArgs e) => DropBehaviorHandler.OnDragLeave((sender as Control)?.DataContext, e, sender as Border);
-
-
-
-    private void OnDrop(object? sender, DragEventArgs e) => DropBehaviorHandler.OnDrop((sender as Control)?.DataContext, e, sender as Border);
-
-
-
-    private void OnBindBoxPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if ((sender as Control)?.DataContext is not CornerBindBoxViewModel box) return;
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-
-        box.OnBindBoxClicked();
-        e.Handled = true;
-    }
 }
+

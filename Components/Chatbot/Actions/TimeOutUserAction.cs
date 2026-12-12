@@ -23,8 +23,6 @@ public class TimeOutUserAction : ActionBlock
 
 
 
-    private const int MaxSeconds = 1_209_600; // twitch's limit, two weeks
-
     private readonly ValueSlot<string> _user;
     private readonly ValueSlot<int> _seconds;
     private readonly ValueSlot<string> _reason;

@@ -30,6 +30,7 @@ public partial class MainWindowView : Window
 
         AddHandler(PointerPressedEvent, OnBackgroundPointerPressed, RoutingStrategies.Tunnel);
         AddHandler(DragDrop.DragOverEvent, OnTabDragOver, handledEventsToo: true);
+        AddHandler(KeyDownEvent, OnUndoKeyDown, RoutingStrategies.Tunnel);
 
         // copy / paste go through the system clipboard; something copied elsewhere shows once the app has focus again
         BlockClipboard.WriteText = text => Clipboard?.SetTextAsync(text) ?? Task.CompletedTask;
@@ -61,6 +62,21 @@ public partial class MainWindowView : Window
     {
         if (e.Source is InputElement { Focusable: true }) return;
         FocusManager?.Focus(null);
+    }
+
+
+
+    // Ctrl+Z undoes the last change to any tab's config, Ctrl+Y (or Ctrl+Shift+Z) redoes it, silently; inside a text box
+    // they're the box's own undo and redo. Only while the window has focus (the app's own keys, not a bind)
+    private void OnUndoKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers is not (KeyModifiers.Control or (KeyModifiers.Control | KeyModifiers.Shift))) return;
+        if (e.Key is not (Key.Z or Key.Y) || FocusManager?.GetFocusedElement() is TextBox) return;
+
+        var redo = e.Key == Key.Y || e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        if (redo) _viewModel.Redo();
+        else _viewModel.Undo();
+        e.Handled = true;
     }
 
 

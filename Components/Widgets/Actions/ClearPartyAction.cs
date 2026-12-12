@@ -16,8 +16,8 @@ public class ClearPartyAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Clear Party";
-    [JsonIgnore] public override string Description => "Takes every item off the image party widget named in Widget.";
-    [JsonIgnore] public override string? Subgroup => "Image Party";
+    [JsonIgnore] public override string Description => "Takes every item off the bouncing images widget named in Widget.";
+    [JsonIgnore] public override string? Subgroup => "Bouncing Images";
 
 
 

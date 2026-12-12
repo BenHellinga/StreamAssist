@@ -98,6 +98,7 @@ public sealed class WheelWidget : QueueWidget
 
 
     [JsonIgnore] public override WidgetKind Kind => WidgetKind.Wheel;
+    [JsonIgnore] protected override (double Width, double Height, bool FillsCanvas) NewBox => (700, 700, false);
     [JsonIgnore] public WidgetOptionList OptionList => _options; // its box's rows
     [JsonIgnore] public IReadOnlyList<WidgetOption> Options => _options.Items; // the empty last row included
     [JsonIgnore] public IReadOnlyList<WidgetOption> FilledOptions => _options.Filled;
@@ -216,10 +217,6 @@ public sealed class WheelWidget : QueueWidget
     public bool TryAddOption(string text, double weight = 1, string color = "") => _options.TryAdd(text, weight, color);
     public bool TryRemoveOption(string text) => _options.TryRemove(text);
     public void ClearOptions() => _options.Clear();
-    public bool TrySetOptionWeight(WidgetOption option, double weight) => _options.TrySetWeight(option, weight);
-    public bool TrySetOptionColor(WidgetOption option, string color) => _options.TrySetColor(option, color);
-    public void SetOptionText(WidgetOption option, string text) => _options.SetText(option, text);
-    public WidgetOption? FindOption(string text) => _options.Find(text);
 
 
 

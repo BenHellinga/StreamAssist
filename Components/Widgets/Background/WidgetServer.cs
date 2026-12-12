@@ -16,9 +16,11 @@ namespace StreamAssist.Components.Widgets.Background;
 
 // the widgets' little web server on 127.0.0.1:<port> (plain sockets, like SpotifyLoginListener: windows only lets
 // HttpListener use that address as admin):
-//   /widget/<name>  the widget's page (OBS's browser source, or a browser to look at it)
+//   /canvas/<name>  a canvas's page (OBS's browser source, or a browser to look at it): a frame per widget
+//   /widget/<id>    a widget's page, in its frame
 //   /asset/<path>   a file inside Assets/ (the widgets' images and videos; a part of one when asked, so a video can seek)
-//   /ws/<name>      the page's live connection: the app sends it what to draw (Send), it tells the app little (an image's shape)
+//   /ws/<key>       a page's live connection ("canvas/<name>" or "widget/<id>"): the app sends it what to draw (Send), it
+//                   tells the app little (an image's shape)
 // Work happens off the UI thread; Joined is raised on whichever thread accepted the page, the owner posts it on
 public sealed class WidgetServer : IDisposable
 {
@@ -33,7 +35,7 @@ public sealed class WidgetServer : IDisposable
         public SemaphoreSlim SendLock { get; } = new(1, 1); // a websocket takes one send at a time
     }
 
-    private readonly Func<string, string> _page; // the widget's name -> its page
+    private readonly Func<string, string?> _page; // an address (/canvas/Main) -> its page, null: none
     private readonly Func<string, (byte[] Data, string Type)?> _asset; // a path inside Assets/ -> the file
     private readonly List<Client> _clients;
     private TcpListener? _listener;
@@ -53,8 +55,8 @@ public sealed class WidgetServer : IDisposable
 
 
 
-    public event Action<string>? Joined; // a page for that widget connected (send it everything)
-    public event Action<string, string>? Received; // a page for that widget sent this (on the server's thread)
+    public event Action<string>? Joined; // a page connected, by its key (send it everything)
+    public event Action<string, string>? Received; // a page sent this (on the server's thread)
 
 
 
@@ -62,7 +64,7 @@ public sealed class WidgetServer : IDisposable
 
 
 
-    public WidgetServer(Func<string, string> page, Func<string, (byte[] Data, string Type)?> asset)
+    public WidgetServer(Func<string, string?> page, Func<string, (byte[] Data, string Type)?> asset)
     {
         _page = page;
         _asset = asset;
@@ -119,7 +121,7 @@ public sealed class WidgetServer : IDisposable
 
 
 
-    // the names pages are open for right now
+    // the keys pages are open for right now
     public List<string> OpenNames()
     {
         lock (_clients) return _clients.Select(c => c.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -127,7 +129,7 @@ public sealed class WidgetServer : IDisposable
 
 
 
-    // to every page of that widget (case ignored); a page that's gone is dropped
+    // to every page with that key (case ignored); a page that's gone is dropped
     public void Send(string name, string json)
     {
         List<Client> clients;
@@ -186,7 +188,7 @@ public sealed class WidgetServer : IDisposable
                 return;
             }
 
-            if (path.StartsWith("/widget/")) await RespondAsync(stream, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(_page(path["/widget/".Length..])), ct);
+            if (_page(path) is { } page) await RespondAsync(stream, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(page), ct);
             else if (path.StartsWith("/asset/") && _asset(path["/asset/".Length..]) is { } file) await RespondFileAsync(stream, request, file.Type, file.Data, ct);
             else await RespondAsync(stream, "404 Not Found", "text/plain", Encoding.UTF8.GetBytes("not found"), ct);
             tcp.Dispose();

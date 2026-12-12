@@ -17,8 +17,8 @@ public class AddPartyItemAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Add Party Item";
-    [JsonIgnore] public override string Description => "Adds the image or gif in File (inside assets) to the image party widget named in Widget, Size wide and moving Speed pixels a second (before its multipliers; a Random Number block in either gives a random one), bouncing from somewhere random until it's removed. The same file again is another copy. Turned off: nothing happens.";
-    [JsonIgnore] public override string? Subgroup => "Image Party";
+    [JsonIgnore] public override string Description => "Adds the image or gif in File (inside assets) to the bouncing images widget named in Widget, Size wide and moving Speed pixels a second (before its multipliers; a Random Number block in either gives a random one), bouncing from somewhere random until it's removed. The same file again is another copy. Turned off: nothing happens.";
+    [JsonIgnore] public override string? Subgroup => "Bouncing Images";
 
 
 

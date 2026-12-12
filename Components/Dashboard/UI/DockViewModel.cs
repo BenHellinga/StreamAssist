@@ -56,7 +56,7 @@ public partial class DockViewModel : ViewModelBase, IEditButtons, ICommitOnLeave
 
 
 
-    public DockViewModel(DashboardComponentModel model, DashboardConfigModel config, DockModel dock)
+    public DockViewModel(DashboardConfigModel config, DockModel dock)
     {
         _config = config;
         _dock = dock;

@@ -50,7 +50,7 @@ public sealed partial class ClipBodyViewModel : ViewModelBase, ICommitOnLeave
         _shownThumbnail = "";
         _maxSecondsInput = "";
         _topInput = "";
-        Queue = new(clip, "Playing", AddToQueue, hasParameters: false, inputPlaceholder: "Channel");
+        Queue = new(clip, "Playing", AddToQueue);
         ShowSettings();
         ShowPreview();
 

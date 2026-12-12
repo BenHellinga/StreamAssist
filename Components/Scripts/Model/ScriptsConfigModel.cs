@@ -46,7 +46,7 @@ public sealed class ScriptsConfigModel : INamedConfig
 
     // the trailing empty row isn't saved, it's added back on load
     [JsonInclude] [JsonPropertyName("scripts")]
-    private List<ScriptData> JsonScripts
+    private List<NamedBindingData> JsonScripts
     {
         get => _scripts.NonEmptyItems.Select(s => s.GetData()).ToList();
         set => _scripts.Load(value.Select(data =>

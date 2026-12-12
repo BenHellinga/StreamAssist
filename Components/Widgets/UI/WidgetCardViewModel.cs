@@ -19,6 +19,7 @@ public sealed class WidgetCardViewModel(WidgetKind kind) : ViewModelBase, IDragg
         WidgetKind.Plinko => "A triangle of pins that balls drop through into buckets at the bottom, as wide as their weights, with pin and land sounds; drops are queued",
         WidgetKind.Dice => "Dice of any number of sides thrown onto a board, tumbling to a stop on fair numbers, with their total and hit and land sounds; rolls are queued",
         WidgetKind.Alert => "An image, gif or video with text under it that fades in and out for a time (or its video's length), with its sound; alerts are queued",
+        WidgetKind.Meter => "A meter that fills up a step at a time, raised and lowered by scripts or its box; while it's full, its alarm region flashes its text between spinning siren lights with an alarm sound",
         _ => "A wheel of options with colours and weights that spins and lands on a winner, with tick and win sounds; spins are queued",
     };
 

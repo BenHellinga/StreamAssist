@@ -10,20 +10,18 @@ namespace StreamAssist.Components.Widgets.UI;
 
 
 
-// the Widgets tab: the config bar, the widget boxes, and the widget list past a splitter (the same width as the Input
-// tab's input device list and the Dashboard's dock list). The bottom panel edits the widget binding whose bind box was
-// clicked (an image party's When Corner Hit)
+// the Widgets tab: the config bar, the stages' settings, the canvases (each with its widgets), and the widget list past a splitter (the same width as the Input
+// tab's input device list and the Dashboard's dock list). No bottom panel: no widget has a binding (When Corner Hit is
+// taken out for now)
 public partial class WidgetsComponentViewModel : ViewModelBase
 {
     // private
 
 
 
-    private readonly WidgetListViewModel _widgetList;
+    private readonly CanvasListViewModel _canvasList;
     private readonly WindowLayoutModel _layout;
     private readonly WidgetPaletteViewModel _palette;
-    private readonly BindableEditorViewModel? _editor; // shown in the bottom panel, disposed with the tab (by the main window)
-    private ImagePartyWidget? _selected; // the one whose binding is open
     [ObservableProperty] private GridLength _widgetListWidth; // bound two-way to the widget list column
 
 
@@ -32,7 +30,7 @@ public partial class WidgetsComponentViewModel : ViewModelBase
 
 
 
-    public WidgetListViewModel WidgetList => _widgetList;
+    public CanvasListViewModel CanvasList => _canvasList;
     public WidgetPaletteViewModel Palette => _palette;
 
 
@@ -43,11 +41,10 @@ public partial class WidgetsComponentViewModel : ViewModelBase
 
     public static WidgetsComponentViewModel ActivateTab(WidgetsComponentModel model, InputListModel inputs, WindowLayoutModel layout, PanelViewModel sidePanel, PanelViewModel bottomPanel)
     {
-        var editor = new BindableEditorViewModel(layout, "No binding selected");
         sidePanel.TransferContent(null);
-        bottomPanel.TransferContent(editor);
+        bottomPanel.TransferContent(null);
 
-        return new(model, inputs, layout, editor);
+        return new(model, inputs, layout);
     }
 
 
@@ -56,17 +53,14 @@ public partial class WidgetsComponentViewModel : ViewModelBase
 
 
 
-    public WidgetsComponentViewModel(WidgetsComponentModel model, InputListModel? inputs, WindowLayoutModel layout, BindableEditorViewModel? editor = null)
+    public WidgetsComponentViewModel(WidgetsComponentModel model, InputListModel? inputs, WindowLayoutModel layout)
     {
-        _widgetList = new(model, inputs);
+        _canvasList = new(model, inputs);
         _layout = layout;
-        _editor = editor;
         _palette = new();
         _widgetListWidth = new(_layout.GetPanelSize(WindowLayoutModel.SideListPanel, 250));
 
         _layout.PanelSizeChanged += OnLayoutPanelSizeChanged;
-        WidgetBindingSelection.Set(null); // a fresh tab starts with nothing open
-        WidgetBindingSelection.Changed += OnSelectionChanged;
     }
 
 
@@ -90,55 +84,14 @@ public partial class WidgetsComponentViewModel : ViewModelBase
 
 
 
-    // a widget binding's bind box was clicked: its binding (or a fresh draft, bound on its first change) in the editor
-
-
-
-    private void OnSelectionChanged()
-    {
-        if (_selected != null) _selected.CornerBindableChanged -= OnSelectedBindableChanged;
-        _editor?.ClearBindable();
-        _selected = WidgetBindingSelection.Selected;
-        if (_selected == null) return;
-
-        _selected.CornerBindableChanged += OnSelectedBindableChanged;
-        ShowSelected();
-    }
-
-
-
-    // bound or unbound from somewhere else; our own draft being saved is the editor's binding already
-    private void OnSelectedBindableChanged()
-    {
-        if (_selected == null || _selected.CornerBindable == _editor?.Bindable) return;
-        ShowSelected();
-    }
-
-
-
-    private void ShowSelected()
-    {
-        if (_selected == null || _editor == null) return;
-
-        var label = $"{_selected.Name}: When Corner Hit";
-        if (_selected.CornerBindable != null) _editor.ShowBindable(_selected.CornerBindable, label);
-        else _editor.ShowDraft(label, _selected.TryBindCorner, startWithOnPressed: false);
-    }
-
-
-
     // disposal
 
 
 
     public override void Dispose()
     {
-        _widgetList.Dispose();
+        _canvasList.Dispose();
         _palette.Dispose();
         _layout.PanelSizeChanged -= OnLayoutPanelSizeChanged;
-        WidgetBindingSelection.Changed -= OnSelectionChanged;
-        if (_selected != null) _selected.CornerBindableChanged -= OnSelectedBindableChanged;
-        WidgetBindingSelection.Set(null);
-        _editor?.ClearBindable();
     }
 }

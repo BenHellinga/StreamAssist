@@ -87,16 +87,17 @@ internal static partial class EngineChecks
 
         // reading
         Check("obs: live scene", Wait(obs.TryGetCurrentSceneAsync()) == (true, "Gaming"));
-        fake.Inputs["Wheel"] = new("browser_source") { Settings = new() { ["url"] = "http://127.0.0.1:8080/widget/Wheel" } };
+        fake.Inputs["Wheel"] = new("browser_source") { Settings = new() { ["url"] = "http://127.0.0.1:8080/canvas/Main" } };
         fake.Inputs["Other Page"] = new("browser_source") { Settings = new() { ["url"] = "https://example.com" } };
         fake.Inputs["No Url"] = new("browser_source");
-        var reloaded = Wait(obs.TryRefreshBrowserSourcesAsync("refresh", url => url.StartsWith("http://127.0.0.1:8080/widget/")));
+        var reloaded = Wait(obs.TryRefreshBrowserSourcesAsync("refresh", url => url.StartsWith("http://127.0.0.1:8080/canvas/")));
         Check("obs: only the browser sources whose address matches are reloaded", reloaded == (true, 1) && fake.Refreshed.SequenceEqual(["Wheel/refreshnocache"]));
         foreach (var name in new[] { "Wheel", "Other Page", "No Url" }) fake.Inputs.Remove(name);
-        Check("obs: a widget's address is matched by its port, with 127.0.0.1 or localhost", StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, "http://127.0.0.1:8080/widget/Wheel")
-            && StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, " http://LOCALHOST:8080/widget/Small%20Wheel")
-            && !StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, "http://127.0.0.1:8081/widget/Wheel")
-            && !StreamAssist.Components.Widgets.Background.WidgetManager.IsWidgetUrl(8080, "https://example.com"));
+        Check("obs: a canvas's address is matched by its port, with 127.0.0.1 or localhost", StreamAssist.Components.Widgets.Background.WidgetManager.IsCanvasUrl(8080, "http://127.0.0.1:8080/canvas/Main")
+            && StreamAssist.Components.Widgets.Background.WidgetManager.IsCanvasUrl(8080, " http://LOCALHOST:8080/canvas/Small%20Canvas")
+            && !StreamAssist.Components.Widgets.Background.WidgetManager.IsCanvasUrl(8080, "http://127.0.0.1:8081/canvas/Main")
+            && !StreamAssist.Components.Widgets.Background.WidgetManager.IsCanvasUrl(8080, "http://127.0.0.1:8080/widget/abc")
+            && !StreamAssist.Components.Widgets.Background.WidgetManager.IsCanvasUrl(8080, "https://example.com"));
 
         // OBS connecting while the widget server runs reloads its widget sources (a page OBS loaded too early stays empty)
         var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
@@ -107,7 +108,7 @@ internal static partial class EngineChecks
         widgetsModel.TrySetPort(widgetPort);
         widgetsModel.SetIsEnabled(true);
         var widgetManager = new StreamAssist.Components.Widgets.Background.WidgetManager(widgetsModel, null, null, obs);
-        fake.Inputs["Wheel"] = new("browser_source") { Settings = new() { ["url"] = StreamAssist.Components.Widgets.Background.WidgetManager.UrlOf(widgetPort, "Wheel") } };
+        fake.Inputs["Wheel"] = new("browser_source") { Settings = new() { ["url"] = StreamAssist.Components.Widgets.Background.WidgetManager.CanvasUrlOf(widgetPort, "Main") } };
         fake.Inputs["Other Page"] = new("browser_source") { Settings = new() { ["url"] = "https://example.com" } };
         fake.Refreshed.Clear();
         obsModel.SetIsEnabled(false);

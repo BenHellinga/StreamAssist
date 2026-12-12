@@ -73,14 +73,14 @@ public readonly record struct PartyItemState(int Id, string Path, double X, doub
 
 
 
-// images and gifs bouncing around a canvas like a DVD logo, each its own size and speed (both scaled by the party's
+// images and gifs bouncing around inside its box (usually its whole canvas) like a DVD logo, each its own size and speed (both scaled by the party's
 // multipliers) and each for its own time (or until it's removed), passing through each other. At Randomness 0 a bounce
 // is a mirror (they can fall into loops); above it each bounce's angle is nudged at random, up to ±90° at 1, evenly
-// enough that the sides get about as many bounces as the top and bottom. Hitting a corner (both walls close together)
-// runs its When Corner Hit binding with {image}. Its settings and binding are saved; its items only live while the app
+// enough that the sides get about as many bounces as the top and bottom. Hitting a corner (both walls close together) is
+// noticed (When Corner Hit, taken out for now, ran a binding then). Its settings are saved; its items only live while the app
 // runs, and its time (their lifetimes) only moves while it's on. The WidgetManager moves them (50 times a second) and
 // learns their shapes, its pages draw them
-public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
+public sealed class ImagePartyWidget : WidgetModel
 {
     // constants
 
@@ -89,7 +89,6 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     public const double DefaultSize = 200;
     public const double DefaultSpeed = 200;
     public const double MaxSize = 4000;
-    public const int MaxCanvas = 7680;
     public const double MaxSpeed = 5000;
     public const int MaxItems = 1000;
     private const double CornerSeconds = 0.05; // both walls hit within this is a corner
@@ -101,12 +100,11 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
 
 
     private readonly List<PartyItem> _items;
-    private int _canvasWidth;
-    private int _canvasHeight;
+    private double _areaWidth; // its box's size (its canvas's while it fills it), this session's: its config tells it
+    private double _areaHeight;
     private double _speedMultiplier;
     private double _randomness;
     private double _sizeMultiplier;
-    private BindableModel? _cornerBindable;
     private readonly Random _random;
     private double _time;
     private int _nextId;
@@ -118,34 +116,20 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
 
 
     [JsonIgnore] public override WidgetKind Kind => WidgetKind.ImageParty;
+    [JsonIgnore] protected override (double Width, double Height, bool FillsCanvas) NewBox => (1920, 1080, true);
     [JsonIgnore] public IReadOnlyList<PartyItem> Items => _items; // in the order they were added
     [JsonIgnore] public double Time => _time; // its own seconds (items' lifetimes count in it)
-    [JsonIgnore] public int CanvasWidth => _canvasWidth;
-    [JsonIgnore] public int CanvasHeight => _canvasHeight;
+    [JsonIgnore] public double AreaWidth => _areaWidth; // where its items bounce: its page's size, in canvas pixels
+    [JsonIgnore] public double AreaHeight => _areaHeight;
     [JsonIgnore] public double SpeedMultiplier => _speedMultiplier; // every item's speed times this
     [JsonIgnore] public double Randomness => _randomness; // 0 to 1
     [JsonIgnore] public double SizeMultiplier => _sizeMultiplier; // every item's size times this
-    [JsonIgnore] public BindableModel? CornerBindable => _cornerBindable; // When Corner Hit
 
 
 
     // json
 
 
-
-    [JsonInclude] [JsonPropertyName("canvasWidth")]
-    private int JsonCanvasWidth
-    {
-        get => _canvasWidth;
-        set => _canvasWidth = value is >= 100 and <= MaxCanvas ? value : 1920;
-    }
-
-    [JsonInclude] [JsonPropertyName("canvasHeight")]
-    private int JsonCanvasHeight
-    {
-        get => _canvasHeight;
-        set => _canvasHeight = value is >= 100 and <= MaxCanvas ? value : 1080;
-    }
 
     [JsonInclude] [JsonPropertyName("speedMultiplier")]
     private double JsonSpeedMultiplier
@@ -168,13 +152,6 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
         set => _sizeMultiplier = value is >= 0.05 and <= 20 ? value : 1;
     }
 
-    [JsonInclude] [JsonPropertyName("whenCornerHit")]
-    private BindableModel? JsonCornerBindable
-    {
-        get => _cornerBindable;
-        set => _cornerBindable = value;
-    }
-
 
 
     // events
@@ -183,7 +160,6 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
 
     public event Action? ItemsChanged; // one was added, removed (or its time ran out) or changed
     public event Action? LiveChanged; // they moved (this session, many times a second)
-    public event Action? CornerBindableChanged; // bound, unbound, or a different binding
 
 
 
@@ -194,12 +170,11 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     public ImagePartyWidget()
     {
         _items = [];
-        _canvasWidth = 1920;
-        _canvasHeight = 1080;
+        _areaWidth = 1920;
+        _areaHeight = 1080;
         _speedMultiplier = 1;
         _randomness = 0;
         _sizeMultiplier = 1;
-        _cornerBindable = null;
         _random = new Random();
         _time = 0;
         _nextId = 0;
@@ -224,7 +199,7 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     {
         if (CheckItems(path, looks) is { Length: > 0 } error)
         {
-            AppLog.WriteError($"can't add to image party '{Name}', {error}");
+            AppLog.WriteError($"can't add to bouncing images widget '{Name}', {error}");
             return false;
         }
         if (IsDisabled) return false;
@@ -262,7 +237,7 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
         var matches = _items.Where(i => string.Equals(i.Path, wanted, StringComparison.OrdinalIgnoreCase)).ToList();
         if (matches.Count == 0)
         {
-            AppLog.WriteError($"can't remove '{path.Trim()}' from image party '{Name}', it isn't in it");
+            AppLog.WriteError($"can't remove '{path.Trim()}' from bouncing images widget '{Name}', it isn't in it");
             return false;
         }
 
@@ -285,7 +260,7 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     {
         if (!(size is > 0 and <= MaxSize))
         {
-            AppLog.WriteError($"can't set an image party item's size to {size}, it's above 0 and up to {MaxSize}");
+            AppLog.WriteError($"can't set a bouncing image's size to {size}, it's above 0 and up to {MaxSize}");
             return false;
         }
 
@@ -299,7 +274,7 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     {
         if (!(speed is >= 0 and <= MaxSpeed))
         {
-            AppLog.WriteError($"can't set an image party item's speed to {speed}, it's 0 to {MaxSpeed}");
+            AppLog.WriteError($"can't set a bouncing image's speed to {speed}, it's 0 to {MaxSpeed}");
             return false;
         }
 
@@ -325,20 +300,14 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
 
 
 
-    public bool TrySetCanvas(int width, int height)
+    // its box changed size: its items are kept inside it (drawn again, not saved: the box is saved)
+    protected override void OnAreaChanged(double width, double height)
     {
-        if (width is < 100 or > MaxCanvas || height is < 100 or > MaxCanvas)
-        {
-            AppLog.WriteError($"can't set image party canvas to {width} x {height}, each side is 100 to {MaxCanvas}");
-            return false;
-        }
-
-        if (width == _canvasWidth && height == _canvasHeight) return true;
-        _canvasWidth = width;
-        _canvasHeight = height;
+        if (width == _areaWidth && height == _areaHeight) return;
+        _areaWidth = width;
+        _areaHeight = height;
         foreach (var item in _items) Keep(item);
-        RaiseSettingsChanged();
-        return true;
+        RaiseDrawChanged();
     }
 
 
@@ -349,48 +318,12 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
 
 
 
-    // public api: When Corner Hit
-
-
-
-    public bool TryBindCorner(BindableModel bindable)
-    {
-        if (_cornerBindable != null)
-        {
-            AppLog.WriteError($"can't bind image party '{Name}''s When Corner Hit, already bound");
-            return false;
-        }
-
-        _cornerBindable = bindable;
-        bindable.Changed += OnCornerBindableChanged;
-        bindable.AttachUnbindSelf(UnbindCorner);
-        CornerBindableChanged?.Invoke();
-        RaiseSettingsChanged();
-        return true;
-    }
-
-
-
-    public void UnbindCorner()
-    {
-        if (_cornerBindable is not { } bindable) return;
-
-        bindable.Changed -= OnCornerBindableChanged;
-        bindable.AttachUnbindSelf(null);
-        _cornerBindable = null;
-        bindable.Dispose();
-        CornerBindableChanged?.Invoke();
-        RaiseSettingsChanged();
-    }
-
-
-
     // public api: moving
 
 
 
     // moves them on by that much time (the WidgetManager, 50 times a second; the tests), and takes off the ones whose
-    // time is up. Off, nothing moves (or runs out). Gives the items that hit a corner (their When Corner Hit has run)
+    // time is up. Off, nothing moves (or runs out). Gives the items that hit a corner
     public List<PartyItem> Step(double seconds)
     {
         var corners = new List<PartyItem>();
@@ -408,8 +341,8 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
             item.X += item.DirX * speed * seconds;
             item.Y += item.DirY * speed * seconds;
 
-            var hitX = Wall(item.X, w, _canvasWidth, out var x, out var awayX);
-            var hitY = Wall(item.Y, h, _canvasHeight, out var y, out var awayY);
+            var hitX = Wall(item.X, w, _areaWidth, out var x, out var awayX);
+            var hitY = Wall(item.Y, h, _areaHeight, out var y, out var awayY);
             item.X = x;
             item.Y = y;
             if (hitX) Bounce(item, horizontal: true, awayX);
@@ -425,8 +358,6 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
         }
 
         LiveChanged?.Invoke();
-        foreach (var item in corners)
-            _cornerBindable?.TriggerOnce(new Dictionary<string, string> { ["image"] = item.Path });
         return corners;
     }
 
@@ -458,10 +389,10 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     private void Place(PartyItem item)
     {
         var (w, h) = SizeOf(item);
-        item.X = _random.NextDouble() * Math.Max(0, _canvasWidth - w);
-        item.Y = _random.NextDouble() * Math.Max(0, _canvasHeight - h);
+        item.X = _random.NextDouble() * Math.Max(0, _areaWidth - w);
+        item.Y = _random.NextDouble() * Math.Max(0, _areaHeight - h);
         var angle = (20 + _random.NextDouble() * 50) * Math.PI / 180 + _random.Next(4) * Math.PI / 2;
-        var (dx, dy) = (Math.Cos(angle) * Math.Max(1, _canvasWidth - w), Math.Sin(angle) * Math.Max(1, _canvasHeight - h));
+        var (dx, dy) = (Math.Cos(angle) * Math.Max(1, _areaWidth - w), Math.Sin(angle) * Math.Max(1, _areaHeight - h));
         var length = Math.Sqrt(dx * dx + dy * dy);
         item.DirX = dx / length;
         item.DirY = dy / length;
@@ -474,8 +405,8 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     private void Keep(PartyItem item)
     {
         var (w, h) = SizeOf(item);
-        item.X = Math.Clamp(item.X, 0, Math.Max(0, _canvasWidth - w));
-        item.Y = Math.Clamp(item.Y, 0, Math.Max(0, _canvasHeight - h));
+        item.X = Math.Clamp(item.X, 0, Math.Max(0, _areaWidth - w));
+        item.Y = Math.Clamp(item.Y, 0, Math.Max(0, _areaHeight - h));
     }
 
 
@@ -508,7 +439,7 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     private void Bounce(PartyItem item, bool horizontal, int away)
     {
         var (w, h) = SizeOf(item);
-        var (sx, sy) = (Math.Max(1, _canvasWidth - w), Math.Max(1, _canvasHeight - h));
+        var (sx, sy) = (Math.Max(1, _areaWidth - w), Math.Max(1, _areaHeight - h));
 
         // the mirrored direction in the square, as an angle from straight off the wall
         var (ux, uy) = (item.DirX / sx, item.DirY / sy);
@@ -544,7 +475,7 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
     {
         if (!(value >= min && value <= max))
         {
-            AppLog.WriteError($"can't set image party {what} to {value}, it's {min} to {max}");
+            AppLog.WriteError($"can't set bouncing images {what} to {value}, it's {min} to {max}");
             return false;
         }
 
@@ -593,33 +524,29 @@ public sealed class ImagePartyWidget : WidgetModel, IJsonOnDeserialized
 
 
 
-    private void OnCornerBindableChanged() => RaiseSettingsChanged();
-
-
-
-    // loaded: its binding can remove itself
-    void IJsonOnDeserialized.OnDeserialized()
-    {
-        if (_cornerBindable is { } bindable)
-        {
-            bindable.Changed += OnCornerBindableChanged;
-            bindable.AttachUnbindSelf(UnbindCorner);
-        }
-    }
-
-
-
     // disposal
+
+
+
+    // its images keep bouncing where they were (the area is its box's, set again by its config)
+    internal override void TakeSessionFrom(WidgetModel old)
+    {
+        if (old is not ImagePartyWidget party) return;
+        foreach (var item in party._items)
+        {
+            item.Changed -= party.OnItemChanged;
+            item.Changed += OnItemChanged;
+            _items.Add(item);
+        }
+        party._items.Clear();
+        _time = party._time;
+        _nextId = party._nextId;
+    }
 
 
 
     public override void Dispose()
     {
-        if (_cornerBindable is { } bindable)
-        {
-            bindable.Changed -= OnCornerBindableChanged;
-            bindable.Dispose();
-        }
         foreach (var item in _items) item.Changed -= OnItemChanged;
         _items.Clear();
     }

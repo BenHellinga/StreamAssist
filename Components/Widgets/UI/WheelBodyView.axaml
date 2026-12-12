@@ -6,17 +6,40 @@
              xmlns:ui="using:StreamAssist.Components.Widgets.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- a Wheel's Queue heading, its spins' settings under Parameters (a label and a box per row, a sound's Browse… right
-         after its box; its options under a subheading, scrolling inside the box once they're taller than
-         WidgetListMaxHeight), a divider, its queue; then a divider and its preview. The vertical divider runs the body's
-         full height (a line keeps its own LineGap zones), both sides pad ContentPadding -->
+    <!-- a Wheel's Settings ▸ and Parameters ▸ (open, under them: its own settings, then its spins' settings, a label and
+         a box per row, a sound's Browse… right after its box; its options under a subheading, scrolling inside the box once
+         they're taller than WidgetListMaxHeight), its Queue row, a divider, its queue. Padded ContentPadding -->
 
-    <Grid ColumnDefinitions="Auto,Auto,*">
+    <Grid>
 
         <!-- the left column: its settings and Queue heading padded, a divider edge to edge, then its queue padded -->
         <StackPanel Grid.Column="0" VerticalAlignment="Top">
             <StackPanel Spacing="{DynamicResource MediumVerticalGap}" Margin="{s:Gap PadAll}">
-                <ContentControl Content="{Binding Queue}"/>
+                <!-- Settings: the widget's own; Parameters: what every Add to Queue (and a script's run) starts from, a
+                     script's changes are saved there -->
+                <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                    <Button Command="{Binding Queue.SettingsTogglePressedCommand}" VerticalAlignment="Center">
+                        <Panel>
+                            <TextBlock Text="Settings ▸" IsVisible="{Binding !Queue.IsSettingsOpen}"/>
+                            <TextBlock Text="Settings ▾" IsVisible="{Binding Queue.IsSettingsOpen}"/>
+                        </Panel>
+                    </Button>
+                    <Button Command="{Binding Queue.ParametersTogglePressedCommand}" VerticalAlignment="Center">
+                        <Panel>
+                            <TextBlock Text="Parameters ▸" IsVisible="{Binding !Queue.IsParametersOpen}"/>
+                            <TextBlock Text="Parameters ▾" IsVisible="{Binding Queue.IsParametersOpen}"/>
+                        </Panel>
+                    </Button>
+                </StackPanel>
+
+                <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto" IsVisible="{Binding Queue.IsSettingsOpen}"
+                      RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Start Delay (s):" VerticalAlignment="Center"/>
+                    <!-- how long each run shows (a wheel's new options, a board's new buckets) before it goes -->
+                    <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" DataContext="{Binding Queue}" x:DataType="ui:WidgetQueueViewModel"
+                             Text="{Binding StartSecondsInput}" HorizontalAlignment="Left"
+                             MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+                </Grid>
 
                 <!-- Parameters: the run settings every Add to Queue (and a script's run) starts from; a script's changes are saved here -->
                 <StackPanel Spacing="{DynamicResource MediumVerticalGap}" IsVisible="{Binding Queue.IsParametersOpen}">
@@ -63,18 +86,14 @@
                     <!-- a row per option (OptionListView): the empty last row adds one, drag a handle to reorder -->
                     <ContentControl Content="{Binding Options}"/>
                 </StackPanel>
+
+                <ContentControl Content="{Binding Queue}"/>
             </StackPanel>
 
             <Border Classes="Divider"/>
 
             <ContentControl Content="{Binding Queue.List}" Margin="{s:Gap PadAll}"/>
         </StackPanel>
-
-        <Border Grid.Column="1" Classes="VerticalDivider"/>
-
-        <ui:WheelPreview Grid.Column="2" Margin="{s:Gap PadAll}" MinTextSize="{DynamicResource WheelMinTextSize}"
-                         MinWidth="{DynamicResource WidgetPreviewMinWidth}" MinHeight="{DynamicResource WidgetPreviewMinHeight}"
-                         Slices="{Binding PreviewSlices}" Rotation="{Binding PreviewRotation}" Highlight="{Binding PreviewHighlight}"/>
 
     </Grid>
 

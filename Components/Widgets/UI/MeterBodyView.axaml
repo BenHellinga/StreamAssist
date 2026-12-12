@@ -1,0 +1,86 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Widgets.UI.MeterBodyView"
+             x:DataType="ui:MeterBodyViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Widgets.UI"
+        xmlns:s="using:StreamAssist.Styles">
+
+    <!-- a Meter's Settings ▸ / ▾, then (open) its settings, a label and a box per row: the gauge's, then under a subheading
+         its Alarm region's (a file's Browse… right after its box); then its Level row (－ and ＋ either side of it, like a
+         queue widget's Queue row). Padded ContentPadding -->
+
+    <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="{s:Gap PadAll}" Spacing="{DynamicResource MediumVerticalGap}">
+
+        <Button Command="{Binding SettingsTogglePressedCommand}" VerticalAlignment="Center">
+            <Panel>
+                <TextBlock Text="Settings ▸" IsVisible="{Binding !IsSettingsOpen}"/>
+                <TextBlock Text="Settings ▾" IsVisible="{Binding IsSettingsOpen}"/>
+            </Panel>
+        </Button>
+
+        <StackPanel Spacing="{DynamicResource MediumVerticalGap}" IsVisible="{Binding IsSettingsOpen}">
+            <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto"
+                  RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+
+                <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Steps:" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding StepsInput}" HorizontalAlignment="Left"
+                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Title:" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding TitleInput}" HorizontalAlignment="Left"
+                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="Empty: its name"/>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Title Font:" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="2" Grid.Column="1" Classes="Commit" Text="{Binding TitleFontInput}" HorizontalAlignment="Left"
+                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="A Windows font's name"/>
+
+                <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Colour:" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="3" Grid.Column="1" Classes="Commit" Text="{Binding ColorInput}" HorizontalAlignment="Left"
+                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="e.g. #E01B1B"/>
+            </Grid>
+
+            <!-- what happens while it's full (in its Alarm region) -->
+            <TextBlock Classes="Label Subheading" Text="Alarm"/>
+
+            <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+                  RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
+
+                <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Full Text:" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding AlertTextInput}" HorizontalAlignment="Left"
+                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="Flashes while it's full"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Siren Image:" VerticalAlignment="Center"/>
+                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBox Classes="Commit" Text="{Binding SirenImageInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                             PlaceholderText="Empty: drawn ones"/>
+                    <Button Content="Browse…" Command="{Binding BrowseSirenPressedCommand}" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Classes="Label Colon" Text="Alarm Sound:" VerticalAlignment="Center"/>
+                <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                    <TextBox Classes="Commit" Text="{Binding AlarmSoundInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                             PlaceholderText="Empty: the built-in klaxon"/>
+                    <Button Content="Browse…" Command="{Binding BrowseAlarmPressedCommand}" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <TextBlock Grid.Row="3" Grid.Column="0" Classes="Label Colon" Text="Alarm Volume:" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="3" Grid.Column="1" Classes="Commit" Text="{Binding AlarmVolumeInput}" HorizontalAlignment="Left"
+                         MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                <TextBlock Grid.Row="4" Grid.Column="0" Classes="Label Colon" Text="Output Device:" VerticalAlignment="Center"/>
+                <ComboBox Grid.Row="4" Grid.Column="1" HorizontalAlignment="Left"
+                          ItemsSource="{Binding OutputDevices}" SelectedItem="{Binding SelectedOutputDevice}"/>
+            </Grid>
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+            <TextBlock Classes="Label Colon" Text="Level:" VerticalAlignment="Center"/>
+            <Button Classes="Square Medium" Content="－" Command="{Binding LowerPressedCommand}"/>
+            <TextBlock Classes="Label" Text="{Binding LevelText}" VerticalAlignment="Center"/>
+            <Button Classes="Square Medium" Content="＋" Command="{Binding RaisePressedCommand}"/>
+        </StackPanel>
+
+    </StackPanel>
+
+</UserControl>

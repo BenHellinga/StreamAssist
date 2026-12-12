@@ -7,16 +7,16 @@ namespace StreamAssist.Components.Widgets.UI;
 
 
 
-public partial class WidgetListView : ViewBase
+public partial class CanvasView : ViewBase
 {
-    public WidgetListView()
+    public CanvasView()
     {
         InitializeComponent();
     }
 
 
 
-    // the line above each box, and the drop zone at the end: the list (this view's DataContext) takes the drop
+    // the line above each widget box, and the drop zone at the end: the canvas (this view's DataContext) takes the drop
 
 
 

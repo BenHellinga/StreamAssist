@@ -26,7 +26,6 @@ public sealed class MatchTextRow : IDisposable
 
     public string Pattern => _pattern;
     public ChatTarget Target => _target;
-    public ChatPattern Compiled => _compiled;
     public bool IsEmpty => _pattern == "" && _target.IsEmpty;
 
 

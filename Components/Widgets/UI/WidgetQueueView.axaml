@@ -6,12 +6,11 @@
              xmlns:ui="using:StreamAssist.Components.Widgets.UI"
              xmlns:dashboard="using:StreamAssist.Components.Dashboard.UI">
 
-    <!-- a queue widget's Queue heading: pause / play, next, stop (like a timer dock's header; next and stop dimmed while
-         nothing's queued), then Add to Queue (dimmed while it's off) and Parameters ▸ / ▾ (the box shows its run settings
-         under this) or a box typed into for it (a clip's channel, kept for another). Under it the Start Delay (with the
-         parameters, or always when there are none). Its runs are a WidgetQueueListView under the box's divider -->
+    <!-- a queue widget's Queue row: pause / play, next, stop (like a timer dock's header; next and stop dimmed while
+         nothing's queued), then Add to Queue (dimmed while it's off; it queues one from the box's Parameters). Its
+         settings and parameters are the box's (Settings ▸ / Parameters ▸ above this), its runs a WidgetQueueListView under
+         the box's divider -->
 
-    <StackPanel Spacing="{DynamicResource MediumVerticalGap}">
     <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
         <TextBlock Classes="Label Subheading" Text="Queue" VerticalAlignment="Center"/>
 
@@ -33,30 +32,6 @@
         </StackPanel>
 
         <Button Content="Add to Queue" Command="{Binding AddPressedCommand}" VerticalAlignment="Center" IsEnabled="{Binding !IsDisabled}"/>
-
-        <Button Command="{Binding ParametersTogglePressedCommand}" VerticalAlignment="Center" IsVisible="{Binding HasParameters}">
-            <Panel>
-                <TextBlock Text="Parameters ▸" IsVisible="{Binding !IsParametersOpen}"/>
-                <TextBlock Text="Parameters ▾" IsVisible="{Binding IsParametersOpen}"/>
-            </Panel>
-        </Button>
-
-        <TextBox Text="{Binding Input}" PlaceholderText="{Binding InputPlaceholder}" IsVisible="{Binding HasInput}"
-                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
-                 Height="{DynamicResource ControlHeight}" MinHeight="0" VerticalContentAlignment="Center"/>
-    </StackPanel>
-
-    <!-- how long each run shows (a wheel's new options, a board's new buckets) before it goes -->
-    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
-        <StackPanel.IsVisible>
-            <MultiBinding Converter="{x:Static BoolConverters.Or}">
-                <Binding Path="IsParametersOpen"/>
-                <Binding Path="!HasParameters"/>
-            </MultiBinding>
-        </StackPanel.IsVisible>
-        <TextBlock Classes="Label Colon" Text="Start Delay (s):" VerticalAlignment="Center"/>
-        <TextBox Classes="Commit" Text="{Binding StartSecondsInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
-    </StackPanel>
     </StackPanel>
 
 </UserControl>

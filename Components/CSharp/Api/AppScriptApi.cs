@@ -135,7 +135,6 @@ public sealed class AppScriptApi(TriggerContext context) : ScriptApiPart(context
         .. GlobalContext.InputComponentModel?.ListModel.BindablesInUse() ?? [],
         .. GlobalContext.ChatbotComponentModel?.BindablesInUse() ?? [],
         .. GlobalContext.DashboardComponentModel?.BindablesInUse() ?? [],
-        .. GlobalContext.WidgetsComponentModel?.BindablesInUse() ?? [],
         .. GlobalContext.ScriptsComponentModel?.BindablesInUse() ?? [],
     ];
 

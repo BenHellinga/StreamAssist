@@ -106,6 +106,7 @@ public sealed class AlertWidget : QueueWidget
 
 
     [JsonIgnore] public override WidgetKind Kind => WidgetKind.Alert;
+    [JsonIgnore] protected override (double Width, double Height, bool FillsCanvas) NewBox => (800, 600, false);
     [JsonIgnore] public string File => _file; // inside Assets/, empty: none
     [JsonIgnore] public string Text => _text;
     [JsonIgnore] public string Sound => _sound; // empty: the video's own sound

@@ -240,6 +240,7 @@ public sealed class PlinkoWidget : QueueWidget, IJsonOnDeserialized
 
 
     [JsonIgnore] public override WidgetKind Kind => WidgetKind.Plinko;
+    [JsonIgnore] protected override (double Width, double Height, bool FillsCanvas) NewBox => (800, 800, false);
     [JsonIgnore] public WidgetOptionList BucketList => _buckets; // its box's rows
     [JsonIgnore] public IReadOnlyList<WidgetOption> Buckets => _buckets.Filled;
     [JsonIgnore] public int Rows => _rows;

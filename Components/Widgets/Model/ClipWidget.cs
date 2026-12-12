@@ -62,6 +62,7 @@ public sealed class ClipWidget : QueueWidget
 
 
     [JsonIgnore] public override WidgetKind Kind => WidgetKind.Clip;
+    [JsonIgnore] protected override (double Width, double Height, bool FillsCanvas) NewBox => (960, 540, false);
     [JsonIgnore] public double? MaxClipSeconds => _maxClipSeconds;
     [JsonIgnore] public int TopClips => _topClips;
     [JsonIgnore] public ClipRun? Playing => Current as ClipRun; // null while nothing plays

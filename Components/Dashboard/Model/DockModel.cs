@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using StreamAssist.Components.Blocks.Model;
 
 namespace StreamAssist.Components.Dashboard.Model;
 
@@ -43,8 +44,8 @@ public sealed class DockModel : IDisposable
     private readonly DockButtonList _buttons;
     private readonly DockNameList _indicators;
     private readonly DockNameList _variables;
-    private readonly TimersModel _timers;
-    private readonly SoundsModel _sounds;
+    private TimersModel _timers; // swapped only by TakeSessionFrom
+    private SoundsModel _sounds;
     private readonly Dictionary<string, bool> _indicatorStates; // by indicator name, case ignored
     private bool _isDisabled;
     private ObservableCollection<string> _lines;
@@ -117,7 +118,7 @@ public sealed class DockModel : IDisposable
 
     // only written for button docks
     [JsonInclude] [JsonPropertyName("buttons")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    private List<DockButtonData>? JsonButtons
+    private List<NamedBindingData>? JsonButtons
     {
         get => _kind == DockKind.Button ? _buttons.GetData() : null;
         set => _buttons.LoadData(value ?? []);
@@ -278,6 +279,27 @@ public sealed class DockModel : IDisposable
         _name = name;
         NameChanged?.Invoke();
         Changed?.Invoke();
+    }
+
+
+
+    // an undo put this in place of old (the same dock as it was saved earlier, the same kind): its running timers, its
+    // sounds, indicator states and console lines carry on here (old gets this one's empty ones, to dispose)
+    internal void TakeSessionFrom(DockModel old)
+    {
+        _sounds.WaitUntilDoneChanged -= OnSoundsWaitUntilDoneChanged;
+        old._sounds.WaitUntilDoneChanged -= old.OnSoundsWaitUntilDoneChanged;
+        var waitUntilDone = _sounds.WaitUntilDone; // this one's setting, the sounds are old's
+        (_timers, old._timers) = (old._timers, _timers);
+        (_sounds, old._sounds) = (old._sounds, _sounds);
+        _sounds.SetWaitUntilDone(waitUntilDone);
+        _sounds.WaitUntilDoneChanged += OnSoundsWaitUntilDoneChanged;
+        old._sounds.WaitUntilDoneChanged += old.OnSoundsWaitUntilDoneChanged;
+        _timers.SetIsOff(_isDisabled);
+        _sounds.SetIsOff(_isDisabled);
+
+        foreach (var (name, isOn) in old._indicatorStates) _indicatorStates[name] = isOn;
+        if (_kind == DockKind.Console) _lines = old._lines;
     }
 
 

@@ -166,7 +166,64 @@ internal static partial class EngineChecks
         Check("widgets: saved and loaded as the right kinds with their settings", reloadedWheel?.FilledOptions.Single() is { Text: "Hydrate", Weight: 2, Color: "#123456" }
             && reloadedBounce is { IdleImage: "Images/me.png", Height: 80, MinDb: -40, MaxDb: -10, Smoothing: 50 } && reloaded.Port == WidgetsComponentModel.DefaultPort);
 
-        Check("widgets: a pasted one gets a free name", config.TryPasteWidget(saved, 3) && config.Widgets[3].Name == "Wheel 2" && config.Widgets[3] != saved);
+        Check("widgets: a pasted one gets a free name", config.TryPasteWidget(config.Canvases[0], saved, 3) && config.Widgets[3].Name == "Wheel 2" && config.Widgets[3] != saved);
+
+        // canvases: a config starts with one, widgets go in the middle of theirs, boxes are checked and saved, moving keeps it
+        var main = config.Canvases.Single();
+        Check("canvases: a new config has one, Main, 1920 x 1080; a new widget is centred on it", main is { Name: "Main", Width: 1920, Height: 1080 }
+            && config.Widgets[0].Box is { Width: 700, Height: 700, X: 610, Y: 190 });
+        var editorHidden = config.Widgets[0];
+        editorHidden.SetIsHiddenInEditor(true);
+        var hiddenJson = JsonSerializer.Serialize<WidgetModel>(editorHidden);
+        Check("widgets: hidden in the editor is saved, and isn't hidden on stream", JsonSerializer.Deserialize<WidgetModel>(hiddenJson) is { IsHiddenInEditor: true, IsHidden: false });
+        editorHidden.SetIsHiddenInEditor(false);
+        var refusedNames = !config.TryAddCanvas("main", out _) && !config.TryAddCanvas("a/b", out _);
+        var sideAdded = config.TryAddCanvas("Side", out var side);
+        Check("canvases: names are unique (case ignored) and can't have / ? #; sizes are 100 to 7680", refusedNames && sideAdded && side is { Width: 1920, Height: 1080 } && !config.TrySetCanvasSize(side, 50, 1080)
+            && config.TrySetCanvasSize(side, 1000, 500) && config.FindCanvas("SIDE") == side);
+        var moving = config.Widgets[1];
+        moving.TrySetBox(new WidgetBox(1800, 1000, 100, 100, 270));
+        Check("boxes: a bad size is refused, a turn is kept within -180 to 180", !moving.TrySetBox(new WidgetBox(0, 0, 0, 100)) && moving.Box is { Rotation: -90, Width: 100 });
+        Check("canvases: a widget moved to another keeps itself, and is brought back at least half onto it", config.TryMoveWidget(moving, side, 0) && config.CanvasOf(moving) == side
+            && side.Widgets.Single() == moving && moving.Box is { X: 950, Y: 450 } && moving is MicBounceWidget { Height: 80 });
+
+        config.TryAddWidget(side, WidgetKind.ImageParty, 0, out var partyWidget);
+        var party = (ImagePartyWidget)partyWidget;
+        var filled = party.Box.FillsCanvas && side.RectOf(party) == new WidgetBox(0, 0, 1000, 500) && party.AreaWidth == 1000;
+        config.TrySetCanvasSize(side, 1200, 600);
+        var followed = party.AreaWidth == 1200 && party.AreaHeight == 600;
+        party.TrySetBox(new WidgetBox(10, 10, 300, 200));
+        Check("image party: it bounces in its box, its canvas while it fills it", filled && followed && party.AreaWidth == 300 && party.AreaHeight == 200);
+
+        config.TryAddWidget(side, WidgetKind.Meter, 0, out var gauge);
+        config.TryRenameWidget(gauge, "Chudometer");
+        var alarmBox = gauge.BoxOf(MeterWidget.AlarmRegion);
+        Check("meter: one widget with two regions, the alarm's filling the canvas to start with, the meter's centred", gauge.RegionCount == 2
+            && gauge.RegionIndex("alarm") == 1 && alarmBox.FillsCanvas && side.RectOf(gauge, 1) == new WidgetBox(0, 0, 1200, 600) && gauge.Box is { Width: 200, X: 500 });
+        var regionPlaced = gauge.TrySetBox(1, new WidgetBox(10, 20, 300, 400)) && !gauge.TrySetBox(2, new WidgetBox(0, 0, 10, 10));
+        config.TryMoveWidget(gauge, side, 0);
+        Check("meter: a region is placed on its own (a region it hasn't is refused), and kept on the canvas when moved", regionPlaced
+            && gauge.BoxOf(1) == new WidgetBox(10, 20, 300, 400) && gauge.Box.Width == 200);
+
+        var layout = JsonSerializer.Deserialize<WidgetsComponentModel>(JsonSerializer.Serialize(widgets))!;
+        Check("canvases: saved and loaded with their size, widgets and boxes (each region's)", layout.Config!.Canvases.Select(c => (c.Name, c.Width, c.Widgets.Count)).SequenceEqual([("Main", 1920, 3), ("Side", 1200, 3)])
+            && layout.Config.FindWidget("Chudometer")!.BoxOf(1) == gauge.BoxOf(1) && layout.Config.FindWidget("Chudometer")!.Box == gauge.Box
+            && layout.Config.FindWidget("Mic Bounce")!.Box == moving.Box && ((ImagePartyWidget)layout.Config.FindWidget("Bouncing Images")!).AreaWidth == 300);
+        layout.Dispose();
+
+        side.SetIsDisabled(true);
+        var offWhileCanvasOff = party.IsDisabled && !party.IsOwnDisabled && !party.TryAddItem("x.png") && gauge.IsDisabled;
+        var offLoaded = JsonSerializer.Deserialize<WidgetsComponentModel>(JsonSerializer.Serialize(widgets))!;
+        var loadedOff = offLoaded.Config!.FindCanvas("Side")!.IsDisabled && offLoaded.Config.FindWidget("Chudometer")!.IsDisabled
+            && !offLoaded.Config.FindWidget("Chudometer")!.IsOwnDisabled && offLoaded.Config.FindWidget("Mic Bounce")!.IsDisabled;
+        offLoaded.Dispose();
+        party.SetIsDisabled(true);
+        side.SetIsDisabled(false);
+        var ownKept = party.IsDisabled && !gauge.IsDisabled;
+        party.SetIsDisabled(false);
+        Check("canvases: one that's off has every widget on it off (its own on / off kept for when it's back), saved", offWhileCanvasOff && loadedOff && ownKept
+            && !party.IsDisabled && config.Canvases[0].Widgets.All(w => !w.IsDisabled));
+        Check("canvases: removing one removes its widgets", config.TryRemoveCanvas(side) && config.FindWidget("Chudometer") == null && config.Canvases.Count == 1);
         widgets.Dispose();
         reloaded.Dispose();
     }
@@ -494,7 +551,7 @@ internal static partial class EngineChecks
         string ParseError(string text) { try { Die.Parse(text); return ""; } catch (StreamAssistException ex) { return ex.Message; } }
         Check("dice: notation parses (counts, sides, d alone is one), bad notation says why", parsed.Count == 12 && parsed.Count(d => d.Sides == 6) == 4
             && parsed.Count(d => d.Sides == 20) == 5 && parsed[9].Sides == 8 && parsed[11].Sides == 100
-            && ParseError("2x6") != "" && ParseError("0d6").Contains("no dice") && ParseError("2d1001").Contains("sides") && ParseError("3d1") == "" && ParseError("d0") == ""
+            && ParseError("2x6") != "" && ParseError("2d1001").Contains("sides") && ParseError("3d1") == "" && ParseError("d0") == ""
             && Die.Parse("1d-6")[0].Sides == -6 && Die.Parse("2d5.5").All(d => d.Sides == 5.5 && d.Places == 1) && ParseError("d0.5").Contains("decimal")
             && Die.Parse("d20.0")[0] is { Sides: 20, Places: 1 } && Die.Parse("d20.05")[0] is { Places: 2 } && Die.Parse("d20")[0].Places == 0
             && ParseError("d5.1234567").Contains("places") && DiceWidget.Notation([new() { Sides = 20, Places = 1 }, new() { Sides = 20 }]) == "1d20.0 1d20" && ParseError("101d6").Contains("more than")
@@ -507,6 +564,40 @@ internal static partial class EngineChecks
             && Die.Parse("d(10-10i) d(-10+10i) d(-10-10i)").Select(d => (d.Sides, d.Imaginary)).SequenceEqual([(10.0, -10.0), (-10.0, 10.0), (-10.0, -10.0)])
             && DiceWidget.Notation([.. complexParsed.Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces })])
                 == "2d(6+4i) 1d20 1d(5.5-4.25i)");
+
+        // counts: parts, taken away, none
+        DieData Data(Die d) => new() { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces, Portion = d.Portion };
+        var portions = Die.Parse("1.5d6 -2d-6 0d10 -d4 -0.25d8");
+        Check("dice: a count can be a part (a whole die and a part one), negative (taken away) or 0 (none, kept in the notation)",
+            portions.Select(d => (d.Sides, d.Portion)).SequenceEqual([(6.0, 1.0), (6.0, 0.5), (-6.0, -1.0), (-6.0, -1.0), (10.0, 0.0), (4.0, -1.0), (8.0, -0.25)])
+            && DiceWidget.Notation([.. portions.Select(Data)]) == "1.5d6 -2d-6 0d10 -1d4 -0.25d8" && DiceWidget.Notation([.. Die.Parse("0.5d6 0.5d6").Select(Data)]) == "0.5d6 0.5d6"
+            && Die.Parse("1.5d(6+4i)")[1] is { Portion: 0.5, IsComplex: true } && ParseError("-1d(6+4i)") == "" && ParseError("100.5d6").Contains("more than") && ParseError("0d6 100d6") == ""
+            && ParseError("HI") != "" && ParseError("1000d10").Contains("more than") && ParseError("1d10000").Contains("sides")
+            && DiceWidget.DiceProblem([.. Die.Parse("0d10").Select(Data)]) == "" && DiceWidget.DiceProblem([new() { Sides = 6, Portion = 2 }]).Contains("portion"));
+
+        var none = DiceMotion.Simulate([(10, "", "")], 2, 800, 600, 100, new Random(3), portions: [0]);
+        Check("dice: 0d rolls nothing (no dice, no hits) and totals 0, which shows", none.Dice.Count == 0 && none.Hits.Count == 0 && none.Total == 0 && none.WantsTotal && none.TotalText == "0");
+
+        var parts = Enumerable.Range(0, 10).Select(k => DiceMotion.Simulate([(6, "", ""), (6, "", ""), (-6, "", "")], 2, 800, 600, 100, new Random(300 + k), portions: [1, 0.5, -1])).ToList();
+        Check("dice: a part die counts its share and is drawn cut (its number big); a taken-away one counts minus its number, runs backward and fades in",
+            parts.All(m => m.Dice.Count == 3 && m.Dice[1].Cut != null && m.Dice[1].IsBig && m.Dice[1].Result == m.Dice[1].Faces.Result * 0.5
+                && m.Dice[2].IsReversed && m.Dice[2].Result == -m.Dice[2].Faces.Result && m.Dice[2].Result > 0 && m.Dice[0].Cut == null
+                && m.AlphaAt(2, 0) == 0 && m.AlphaAt(2, 1) == 1 && m.AlphaAt(0, 0) == 1 && m.IsSettledAt(2, 0, false) && !m.IsSettledAt(0, 0, false)
+                && m.Total == Math.Round(m.Dice.Sum(d => d.Result), Die.MaxPlaces) && m.WantsTotal && m.Hits.All(h => h >= TimeSpan.Zero && h <= TimeSpan.FromSeconds(2))));
+
+        var halfComplex = DiceMotion.Simulate([(6, "", "")], 2, 800, 600, 100, new Random(23), imaginary: [(4, 0)], portions: [0.5]);
+        var halfWidget = new DiceWidget();
+        var halfSet = halfWidget.TrySetDiceText("0.5d(6+4i)");
+        Check("dice: a part complex die counts its share of both parts and keeps that much of its drawn width",
+            halfComplex.Dice[0] is { IsBig: true } h && h.Result == h.Faces.Result * 0.5 && h.Imaginary == h.Faces.Imaginary * 0.5
+            && halfSet && halfWidget.DiceText == "0.5d(6+4i)" && halfWidget.Frame().Dice[0] is { Share: 0.5, Tumble: not null });
+
+        // a taken-away die starts where a thrown one would land: still at first, then speeding up
+        var back = DiceMotion.Simulate([(6, "", "")], 2, 800, 600, 100, new Random(21), portions: [-1]);
+        double Moved(double from, double to) { var (a, b) = (back.PositionAt(0, from), back.PositionAt(0, to)); return Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y); }
+        Check("dice: a taken-away die's throw runs backward (barely moving at first, fast at the end)", Moved(0, 0.2) < Moved(1.8, 2) && back.Dice[0].Faces.TextOf(1).StartsWith('-') == false);
+        var negativeFaces = DiceMotion.Simulate([(-6, "", "")], 1, 800, 600, 100, new Random(22)).Dice[0].Faces;
+        Check("dice: a negative die's faces say their sign", Enumerable.Range(1, 6).All(l => negativeFaces.TextOf(l).StartsWith('-')) && DiceNumbers.SizeFor("-6") < DiceNumbers.SizeFor("6"));
 
         var dice = new DiceWidget();
         Check("dice: a new one rolls two d6, shown as notation", dice.DiceText == "2d6" && dice.Frame().Dice.Count == 2 && dice.Frame().Dice.All(p => p.Result == 6));
@@ -521,7 +612,7 @@ internal static partial class EngineChecks
             && dice.DiceText == "2d6 1d20" && dice.Dice[1].Color == "#0000FF" && run.Rolls.Count == 0 && run.Total == 0 && !dice.Frame().Landed);
         dice.Land(run!);
         var frame = dice.Frame();
-        Check("dice: landed, its numbers and total are kept and drawn", run!.Rolls.Count == 3 && dice.LastRolls.SequenceEqual(run.Rolls) && dice.LastTotal == run.Total
+        Check("dice: landed, its numbers and total are kept and drawn", run!.Rolls.Count == 3 && dice.LastResult.Rolls.SequenceEqual(run.Rolls) && dice.LastResult.Total == run.Total
             && run.Rolls[2] is >= 1 and <= 20 && frame.Landed && frame.Total == DiceNumbers.Format(run.Total) && run.ImaginaryRolls.Count == 0 && frame.Dice.Select(p => p.Result).Order().SequenceEqual(run.Rolls.Order()));
         dice.Finish(run);
         Check("dice: then it's finished", ended == RunOutcome.Finished && !dice.IsRunning && !dice.Frame().Landed);
@@ -535,7 +626,7 @@ internal static partial class EngineChecks
         Check("dice: a widget with a complex die: resting on its highest numbers, its roll's imaginary parts kept, saved and loaded",
             complexSet && complexWidget.DiceText == "1d(6+4i) 1d6" && restingComplex is { Tumble: not null, Result: 6, Faces.BigText: "6 + 4i" }
             && complexRun!.ImaginaryRolls.Count == 2 && complexRun.ImaginaryRolls[0] is >= 1 and <= 4 && complexRun.ImaginaryRolls[1] == 0
-            && complexWidget.LastImaginaryRolls.SequenceEqual(complexRun.ImaginaryRolls) && complexWidget.Frame().Total == DiceNumbers.Complex(complexRun.Total, complexRun.ImaginaryTotal)
+            && complexWidget.LastResult.ImaginaryRolls.SequenceEqual(complexRun.ImaginaryRolls) && complexWidget.Frame().Total == DiceNumbers.Complex(complexRun.Total, complexRun.ImaginaryTotal)
             && complexCopy is { DiceText: "1d(6+4i) 1d6" });
 
         dice.TryApply(new DiceChanges(DieSize: 80, Color: "#123456", BoardWidth: 800, ShowTotal: false, HitSound: "Sounds/hit.wav"));
@@ -655,6 +746,60 @@ internal static partial class EngineChecks
 
 
 
+    // ---- meter: its level stops at empty and full, isn't saved; fewer steps bring it down; the alarm sound ----
+    private static void MeterModels()
+    {
+        var meter = (MeterWidget)WidgetModel.Create(WidgetKind.Meter, "Chudometer");
+        var raised = meter.ChangeLevel(3) == 3 && meter.ChangeLevel(10) == 5 && meter.IsFull && meter.ChangeLevel(1) == 5;
+        var lowered = meter.ChangeLevel(-2) == 3 && meter.ChangeLevel(-100) == 0 && !meter.IsFull && meter.ChangeLevel(int.MinValue) == 0;
+        Check("meter: changed a step at a time, it stops at empty and full (no error going past)", raised && lowered && meter.Steps == 5);
+
+        Check("meter: a level outside 0 to its steps is refused", meter.TrySetLevel(4) && !meter.TrySetLevel(6) && !meter.TrySetLevel(-1) && meter.Level == 4);
+        Check("meter: fewer steps than its level bring it down to full", meter.TrySetSteps(3) && meter.Level == 3 && meter.IsFull
+            && !meter.TrySetSteps(0) && !meter.TrySetSteps(MeterWidget.MaxSteps + 1));
+        Check("meter: bad settings are refused, good ones are its own", !meter.TrySetColor("pink") && meter.TrySetColor("#0f0") && meter.Color == "#00FF00");
+
+        var drawn = 0;
+        var saved = 0;
+        meter.SettingsChanged += () => drawn++;
+        meter.Changed += () => saved++;
+        meter.ChangeLevel(-1);
+        Check("meter: a level change is drawn again but not saved", drawn == 1 && saved == 0);
+
+        meter.SetTitle("  ");
+        meter.SetTitleFont("Impact");
+        var json = JsonSerializer.Serialize<WidgetModel>(meter);
+        var loaded = JsonSerializer.Deserialize<WidgetModel>(json) as MeterWidget;
+        Check("meter: saved and loaded with its settings and box, its level is this session's (empty again); an empty title shows its name",
+            loaded is { Steps: 3, Color: "#00FF00", TitleFont: "Impact", Title: "", Level: 0 } && loaded.Box == meter.Box
+            && !json.Contains("level") && meter.ShownTitle == "Chudometer");
+
+        meter.SetAlertText(" CHUD ALERT ");
+        var alarmJson = JsonSerializer.Serialize<WidgetModel>(meter);
+        Check("meter: its alarm's bad settings are refused, good ones are saved with it", !meter.TrySetAlarmVolume(1.5) && meter.TrySetAlarmVolume(0.25)
+            && meter.AlertText == "CHUD ALERT" && JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(meter)) is MeterWidget { AlertText: "CHUD ALERT", AlarmVolume: 0.25 }
+            && alarmJson.Contains("regionBoxes"));
+
+        // the built-in alarm: a horn for the first half of each second, then only its echo, looping
+        using var alarm = MeterSounds.Alarm();
+        var loop = new LoopSamples(alarm);
+        var rate = loop.WaveFormat.SampleRate;
+        var samples = new float[rate * 3];
+        var read = loop.Read(samples, 0, samples.Length);
+        double Loudest(int from, int to) => samples.Skip(from).Take(to - from).Max(Math.Abs);
+        Check("meter: the built-in alarm blares for half a second, then only its echo is left, over and over",
+            read == samples.Length && Loudest(rate / 10, rate * 4 / 10) > 0.5 && Loudest(rate * 8 / 10, rate * 95 / 100) < 0.25
+            && Loudest(rate * 21 / 10, rate * 24 / 10) > 0.5 && Loudest(rate * 28 / 10, rate * 295 / 100) < 0.25);
+    }
+
+
+
+    // an image party's area is its box's size, which its config tells it (here without a config)
+    private static void SetArea(WidgetModel widget, double width, double height) =>
+        typeof(WidgetModel).GetMethod("SetArea", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(widget, [width, height]);
+
+
+
     // ---- image party: copies, bouncing inside the canvas at a steady speed, mirror bounces, corners, saving ----
     private static async Task ImagePartyModels()
     {
@@ -672,7 +817,7 @@ internal static partial class EngineChecks
         Check("image party: an item is its size times the multiplier wide, its shape tall", w == 400 && h == 200);
         party.TrySetSizeMultiplier(1);
 
-        party.TrySetCanvas(1000, 600);
+        SetArea(party, 1000, 600);
         party.TrySetSpeedMultiplier(2.5);
         party.TrySetRandomness(0.6);
         var inside = true;
@@ -692,7 +837,7 @@ internal static partial class EngineChecks
         // a short step that didn't bounce (its direction unchanged) covers its speed times the multiplier
         var mover = new ImagePartyWidget();
         mover.TryAddItem("x.png", null, 10, 100);
-        mover.TrySetCanvas(ImagePartyWidget.MaxCanvas, ImagePartyWidget.MaxCanvas);
+        SetArea(mover, WidgetBox.MaxSize, WidgetBox.MaxSize);
         mover.TrySetSpeedMultiplier(3);
         mover.Step(0.0001);
         var movedRight = false;
@@ -709,7 +854,7 @@ internal static partial class EngineChecks
 
         var mirror = new ImagePartyWidget();
         mirror.TryAddItem("x.png", size: 100);
-        mirror.TrySetCanvas(1000, 700);
+        SetArea(mirror, 1000, 700);
         mirror.TrySetSpeedMultiplier(4);
         mirror.Step(0.001);
         var start = (Math.Abs(mirror.Items[0].DirX), Math.Abs(mirror.Items[0].DirY));
@@ -731,21 +876,16 @@ internal static partial class EngineChecks
             wide.Dispose();
         }
 
-        // a square item as big as the canvas hits two walls every step: a corner, which runs When Corner Hit with {image}
+        // a square item as big as the canvas hits two walls every step: a corner
         var corner = new ImagePartyWidget();
         corner.TryAddItem("Images/dvd.png", size: 100);
-        corner.TrySetCanvas(100, 100);
-        var bindable = new BindableModel();
-        bindable.TryAddBlock(new FormatRecordBlock { Template = "corner {image}" });
-        var bound = corner.TryBindCorner(bindable);
-        FormatRecordBlock.Log.Clear();
+        SetArea(corner, 100, 100);
+        corner.TrySetSpeedMultiplier(3);
         var hits = corner.Step(0.02);
-        await Task.Delay(100); // the binding runs on its own
-        Check("image party: hitting a corner runs When Corner Hit with {image}", bound && hits.Count == 1 && FormatRecordBlock.Log.Contains("corner Images/dvd.png"));
+        Check("image party: hitting a corner is noticed", hits.Count == 1);
 
         var reloaded = (ImagePartyWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(corner))!;
-        Check("image party: canvas and When Corner Hit are saved, its items aren't (they only live while the app runs)", reloaded.Items.Count == 0 && reloaded.CanvasWidth == 100
-            && reloaded.CornerBindable is { HasBlock: true });
+        Check("image party: its settings are saved, its items aren't (they only live while the app runs)", reloaded.Items.Count == 0 && reloaded.SpeedMultiplier == 3);
 
         Check("image party: remove takes every copy, clear takes the rest, something not in it is an error", party.TryRemoveItems("images/A.png")
             && party.Items.Single().Path == "Images/b.gif" && !party.TryRemoveItems("nope.png") && (ClearAll(party) && party.Items.Count == 0));
@@ -855,16 +995,16 @@ internal static partial class EngineChecks
         // image party: Add needs a file that's there, Remove and Clear take items off
         widgets.Config!.TryAddWidget(WidgetKind.ImageParty, 3, out var foundParty);
         var partyWidget = (ImagePartyWidget)foundParty;
-        var addMissing = Named(new AddPartyItemAction(), "Image Party");
+        var addMissing = Named(new AddPartyItemAction(), "Bouncing Images");
         ((ValueSlot)addMissing.Slots[1]).SetText("Images/not-there.png");
         var addFailed = !await addMissing.SafeRunAsync(ctx);
         partyWidget.TryAddItem("Images/a.png");
         partyWidget.TryAddItem("Images/a.png");
         partyWidget.TryAddItem("Images/b.png");
-        var remove = Named(new RemovePartyItemAction(), "Image Party");
+        var remove = Named(new RemovePartyItemAction(), "Bouncing Images");
         ((ValueSlot)remove.Slots[1]).SetText("Images/a.png");
         var removed = await remove.SafeRunAsync(ctx) && partyWidget.Items.Single().Path == "Images/b.png";
-        var cleared = await Named(new ClearPartyAction(), "Image Party").SafeRunAsync(ctx) && partyWidget.Items.Count == 0;
+        var cleared = await Named(new ClearPartyAction(), "Bouncing Images").SafeRunAsync(ctx) && partyWidget.Items.Count == 0;
         Check("widget blocks: Add Party Item needs a file that's there, Remove takes every copy, Clear takes the rest", addFailed && removed && cleared);
 
         var missing = Named(new ClearWheelAction(), "Nope");
@@ -891,7 +1031,7 @@ internal static partial class EngineChecks
         var twitch = palette.Groups.Single(g => g.Group == BlockGroup.Twitch);
         Check("subgroups: a group's blocks split into subgroups, its count is all of them",
             twitch.Subgroups.Any(s => s.Title == "Moderation") && twitch.Count == twitch.Cards.Count + twitch.Subgroups.Sum(s => s.Cards.Count)
-            && twitch.HeadingText == $"Twitch ({twitch.Count})" && palette.Groups.Single(g => g.Group == BlockGroup.Widgets).Subgroups.Select(s => s.Title).SequenceEqual(["Clip", "Image Party", "Mic Bounce", "Plinko", "Wheel"]));
+            && twitch.HeadingText == $"Twitch ({twitch.Count})" && palette.Groups.Single(g => g.Group == BlockGroup.Widgets).Subgroups.Select(s => s.Title).SequenceEqual(["Bouncing Images", "Clip", "Mic Bounce", "Plinko", "Wheel"]));
         palette.Dispose();
     }
 
@@ -998,18 +1138,62 @@ internal static partial class EngineChecks
             complexResult is { Outcome: RunOutcome.Finished, ImaginaryRolls.Count: 2 } && complexResult.ImaginaryRolls[0] is >= 1 and <= 4 && complexResult.ImaginaryRolls[1] == 0
             && complexResult.ImaginaryTotal == complexResult.ImaginaryRolls[0] && complexResult.TotalText == $"{complexResult.Total} + {complexResult.ImaginaryTotal}i"
             && api.GetDiceResult("Dice").ImaginaryTotal == complexResult.ImaginaryTotal && dice.DiceText == "1d(6+4i) 1d6");
+        var tenthsRolled = api.RollDiceAsync("Dice", new DiceRoll { Dice = Die.Parse("10d1.9"), RollSeconds = 1 });
+        dice.Land(dice.Rolling!);
+        dice.Finish(dice.Rolling!);
+        var tenths = await tenthsRolled.WaitAsync(TimeSpan.FromSeconds(5));
+        Check("widgets api: a roll's total is each die's number (to its places) added up, with no adding error; the last result is the same",
+            tenths.Rolls.All(n => Math.Round(n, 1) == n) && tenths.Total == Math.Round(tenths.Rolls.Sum(), 6) && Math.Round(tenths.Total, 1) == tenths.Total
+            && api.GetDiceResult("Dice") is { } last && last.Total == tenths.Total && last.Rolls.SequenceEqual(tenths.Rolls));
 
         // (copies each with their own look and time are the model's checks: here no file is put in Assets/)
         var looks = 0;
         var noImage = false;
-        try { api.AddImages("Image Party", "Images/sa-test-not-there.png", 5, () => { looks++; return new PartyLook(Size: 100, Seconds: 10); }); }
+        try { api.AddImages("Bouncing Images", "Images/sa-test-not-there.png", 5, () => { looks++; return new PartyLook(Size: 100, Seconds: 10); }); }
         catch (StreamAssistException ex) { noImage = ex.Message.Contains("no file"); }
         var badCount = false;
-        try { api.AddImages("Image Party", "Images/x.png", 0); }
+        try { api.AddImages("Bouncing Images", "Images/x.png", 0); }
         catch (StreamAssistException) { badCount = true; }
-        api.SetParty("Image Party", new PartyChanges { SpeedMultiplier = 2, CanvasWidth = 800 });
+        api.SetParty("Bouncing Images", new PartyChanges { SpeedMultiplier = 2 });
         Check("widgets api: AddImages asks for each copy's look and needs its file to be there, 0 copies is an error; the party's settings can be set",
-            looks == 5 && noImage && badCount && party.Items.Count == 0 && party.SpeedMultiplier == 2 && party.CanvasWidth == 800);
+            looks == 5 && noImage && badCount && party.Items.Count == 0 && party.SpeedMultiplier == 2);
+
+        config.TryAddWidget(WidgetKind.Meter, 6, out var foundMeter);
+        var meter = (MeterWidget)foundMeter;
+        var meterSteps = api.ChangeMeter("Meter", 2) == 2 && api.ChangeMeter("Meter", 99) == meter.Steps && api.GetMeter("Meter") == meter.Steps;
+        api.SetMeter("Meter", 0);
+        var badLevel = false;
+        try { api.SetMeter("Meter", meter.Steps + 1); }
+        catch (StreamAssistException) { badLevel = true; }
+        var notMeter = false;
+        try { api.ChangeMeter("Dice", 1); }
+        catch (StreamAssistException) { notMeter = true; }
+        Check("widgets api: a meter goes up and down, stopping when full; setting it past full is an error, so is a widget that isn't a meter",
+            meterSteps && meter.Level == 0 && badLevel && notMeter);
+
+        api.SetPlacement("Meter", new PlacementChanges { X = 50, Rotation = 30 });
+        var placed = api.GetPlacement("Meter");
+        var badPlace = false;
+        try { api.SetPlacement("Meter", new PlacementChanges { Width = 0 }); }
+        catch (StreamAssistException) { badPlace = true; }
+        config.TryAddCanvas("Other", out _);
+        api.MoveToCanvas("Meter", "other");
+        var noCanvas = false;
+        try { api.MoveToCanvas("Meter", "Nowhere"); }
+        catch (StreamAssistException ex) { noCanvas = ex.Message.Contains("no canvas"); }
+        Check("widgets api: a widget's place is read and changed (only what's given), a bad size is an error; it moves to another canvas by name",
+            placed is { X: 50, Rotation: 30, Width: 200, Height: 480, FillsCanvas: false, Canvas: "Main" } && badPlace && meter.Box.Width == 200
+            && api.GetPlacement("Meter").Canvas == "Other" && noCanvas);
+
+        api.SetPlacement("Meter", new PlacementChanges { FillsCanvas = false, Width = 400 }, "alarm");
+        var noRegion = false;
+        try { api.GetPlacement("Meter", "Siren"); }
+        catch (StreamAssistException ex) { noRegion = ex.Message.Contains("no region 'Siren'"); }
+        var oneRegion = false;
+        try { api.GetPlacement("Dice", "Alarm"); }
+        catch (StreamAssistException ex) { oneRegion = ex.Message.Contains("only one region"); }
+        Check("widgets api: a region is placed by name (none: the first), an unknown one is an error", meter.BoxOf(1) is { Width: 400, FillsCanvas: false }
+            && meter.Box.Width == 200 && api.GetPlacement("Meter", "Alarm").Width == 400 && noRegion && oneRegion);
 
         var noQueue = false;
         try { api.IsRunning("Mic Bounce"); }
@@ -1031,7 +1215,7 @@ internal static partial class EngineChecks
     private static async Task WidgetServerChecks()
     {
         var joined = new TaskCompletionSource<string>();
-        using var server = new WidgetServer(name => $"page for {name}", path => path == "Images/a.png" ? (new byte[] { 1, 2, 3 }, "image/png") : null);
+        using var server = new WidgetServer(path => path.StartsWith("/canvas/") ? $"page for {path}" : null, path => path == "Images/a.png" ? (new byte[] { 1, 2, 3 }, "image/png") : null);
         server.Joined += name => joined.TrySetResult(name);
 
         var probe = new TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -1044,10 +1228,10 @@ internal static partial class EngineChecks
         Check("widget server: a port in use says so", !taken.TryStart(port, out var busy) && busy.Contains("in use"));
 
         using var http = new HttpClient();
-        var page = await http.GetStringAsync(WidgetManager.UrlOf(port, "Big Wheel"));
+        var page = await http.GetStringAsync(WidgetManager.CanvasUrlOf(port, "Big Canvas"));
         var asset = await http.GetByteArrayAsync($"http://127.0.0.1:{port}/asset/Images/a.png");
         var nothing = await http.GetAsync($"http://127.0.0.1:{port}/asset/Images/none.png");
-        Check("widget server: serves a widget's page (by its name) and its assets", page == "page for Big Wheel" && asset.SequenceEqual(new byte[] { 1, 2, 3 })
+        Check("widget server: serves a page by its address and its assets", page == "page for /canvas/Big Canvas" && asset.SequenceEqual(new byte[] { 1, 2, 3 })
             && nothing.StatusCode == System.Net.HttpStatusCode.NotFound);
 
         using var ranged = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/asset/Images/a.png");
@@ -1057,13 +1241,13 @@ internal static partial class EngineChecks
             && (await part.Content.ReadAsByteArrayAsync()).SequenceEqual(new byte[] { 2, 3 }) && part.Content.Headers.ContentRange?.ToString() == "bytes 1-2/3");
 
         using var socket = new ClientWebSocket();
-        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/Big%20Wheel"), CancellationToken.None);
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/canvas/Big%20Canvas"), CancellationToken.None);
         var name = await joined.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        server.Send("big wheel", "{\"type\":\"state\"}");
+        server.Send("canvas/big canvas", "{\"type\":\"state\"}");
         var buffer = new byte[256];
         var received = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-        Check("widget server: a page's live connection joins by name and gets what's sent to it (case ignored)", name == "Big Wheel"
-            && Encoding.UTF8.GetString(buffer, 0, received.Count) == "{\"type\":\"state\"}" && server.OpenNames().SequenceEqual(["Big Wheel"]));
+        Check("widget server: a page's live connection joins by its key and gets what's sent to it (case ignored)", name == "canvas/Big Canvas"
+            && Encoding.UTF8.GetString(buffer, 0, received.Count) == "{\"type\":\"state\"}" && server.OpenNames().SequenceEqual(["canvas/Big Canvas"]));
 
         server.Stop();
         Check("widget server: stopped, it's not running", !server.IsRunning);

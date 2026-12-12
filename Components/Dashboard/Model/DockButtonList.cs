@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.OutputConsole.Model;
 using StreamAssist.Core.Utilities;
 
@@ -144,11 +145,11 @@ public sealed class DockButtonList : IDisposable
 
 
 
-    public List<DockButtonData> GetData() => _rows.NonEmptyItems.Select(r => r.GetData()).ToList();
+    public List<NamedBindingData> GetData() => _rows.NonEmptyItems.Select(r => r.GetData()).ToList();
 
 
 
-    public void LoadData(List<DockButtonData> data) => _rows.Load(data.Select(item =>
+    public void LoadData(List<NamedBindingData> data) => _rows.Load(data.Select(item =>
     {
         var row = new DockButton();
         row.LoadData(item);

@@ -534,6 +534,16 @@ public sealed class DashboardConfigModel : INamedConfig, IJsonOnDeserialized
 
 
 
+    // an undo is putting this in place of old: each dock that's still here (by id, the same kind) keeps what it had going
+    public void TakeSessionStateFrom(INamedConfig old)
+    {
+        if (old is not DashboardConfigModel previous) return;
+        foreach (var dock in _docks)
+            if (previous._docks.FirstOrDefault(d => d.Id == dock.Id) is { } was && was.Kind == dock.Kind) dock.TakeSessionFrom(was);
+    }
+
+
+
     // disposal
 
 

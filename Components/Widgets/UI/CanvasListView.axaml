@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Widgets.UI.CanvasListView"
+             x:DataType="ui:CanvasListViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Widgets.UI"
+        xmlns:s="using:StreamAssist.Styles">
+
+    <!-- the canvases, top to bottom (a CanvasView each, through the ViewLocator), then the ghost box a new canvas's name
+         is typed into. With no config, a page that says to make one -->
+
+    <Panel>
+
+        <ContentControl Content="{Binding NoConfig}" IsVisible="{Binding !HasConfig}"/>
+
+        <ScrollViewer IsVisible="{Binding HasConfig}"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto"
+                      Classes="Gapped">
+            <!-- the padding is room to scroll the last block up (Spacing.axaml ScrollEndPadding) -->
+            <Border Padding="{StaticResource ScrollEndPadding}">
+                <StackPanel Spacing="{DynamicResource SmallVerticalGap}" Margin="{s:Gap ScrollInset}">
+                    <ItemsControl ItemsSource="{Binding Canvases}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+
+                    <!-- a new canvas: type its name, Enter or clicking away makes it (the same size as the last one) -->
+                    <TextBox Classes="New Commit" Text="{Binding NewCanvasName}" PlaceholderText="New canvas…"/>
+                </StackPanel>
+            </Border>
+        </ScrollViewer>
+
+    </Panel>
+
+</UserControl>

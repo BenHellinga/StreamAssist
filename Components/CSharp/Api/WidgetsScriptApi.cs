@@ -37,9 +37,65 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     {
         var obs = Need(GlobalContext.ObsManager, "obs");
         var port = Need(GlobalContext.WidgetsComponentModel, "widgets").Port;
-        var (ok, count) = await obs.TryRefreshBrowserSourcesAsync("refresh widgets in obs", url => WidgetManager.IsWidgetUrl(port, url));
+        var (ok, count) = await obs.TryRefreshBrowserSourcesAsync("refresh widgets in obs", url => WidgetManager.IsCanvasUrl(port, url));
         if (!ok) throw Logged("not refreshed");
         return count;
+    });
+
+
+
+    // placement
+
+
+
+    public WidgetPlacement GetPlacement(string widget, string region = "") => UiThread.Run<WidgetPlacement>(() =>
+    {
+        var found = Find<WidgetModel>(widget, null);
+        var box = found.BoxOf(Region(found, region));
+        return new(box.X, box.Y, box.Width, box.Height, box.Rotation, box.FillsCanvas, Config().CanvasOf(found)?.Name ?? "");
+    });
+
+
+
+    public void SetPlacement(string widget, PlacementChanges changes, string region = "") => UiThread.Run(() =>
+    {
+        var found = Find<WidgetModel>(widget, null);
+        var index = Region(found, region);
+        var box = found.BoxOf(index);
+        var changed = new WidgetBox(changes.X ?? box.X, changes.Y ?? box.Y, changes.Width ?? box.Width, changes.Height ?? box.Height,
+            changes.Rotation ?? box.Rotation, changes.FillsCanvas ?? box.FillsCanvas);
+        if (changed.Problem() is { Length: > 0 } problem) throw Error(problem);
+        found.TrySetBox(index, changed);
+    });
+
+
+
+    // a widget's region by name, empty: its first
+    private int Region(WidgetModel widget, string region)
+    {
+        if (region.Trim() == "") return 0;
+        var index = widget.RegionIndex(region);
+        if (index < 0)
+            throw Error(widget.RegionCount == 1 ? $"widget '{widget.Name}' has only one region" : $"widget '{widget.Name}' has no region '{region.Trim()}' ({string.Join(", ", widget.RegionNames)})");
+        return index;
+    }
+
+
+
+    public void MoveToCanvas(string widget, string canvas) => UiThread.Run(() =>
+    {
+        var found = Find<WidgetModel>(widget, null);
+        var config = Config();
+        var to = config.FindCanvas(canvas) ?? throw Error($"no canvas '{canvas.Trim()}'");
+        if (!config.TryMoveWidget(found, to, 0)) throw Logged("not moved");
+    });
+
+
+
+    public void SetCanvasOn(string canvas, Switch change) => UiThread.Run(() =>
+    {
+        var found = Config().FindCanvas(canvas) ?? throw Error($"no canvas '{canvas.Trim()}'");
+        found.SetIsDisabled(change switch { Switch.On => false, Switch.Off => true, _ => !found.IsDisabled });
     });
 
 
@@ -173,26 +229,24 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     public async Task<DiceResult> RollDiceAsync(string dice, DiceRoll? roll = null)
     {
         var changes = roll == null ? null : new DiceChanges(
-            roll.Dice?.Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces, Color = d.Color ?? "", NumberColor = d.NumberColor ?? "" }).ToList(),
+            roll.Dice?.Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces, Portion = d.Portion, Color = d.Color ?? "", NumberColor = d.NumberColor ?? "" }).ToList(),
             roll.RollSeconds, roll.ShowSeconds, roll.DieSize, roll.Color, roll.NumberColor, roll.BoardWidth, roll.BoardHeight, roll.ShowTotal,
             roll.HitSound, roll.LandSound, roll.HitVolume, roll.LandVolume, roll.OutputDevice);
         SetStartDelay(dice, roll?.StartDelay);
         var starts = roll?.WhenStarts == null ? null : Later($"dice '{dice.Trim()}' when starts", roll.WhenStarts);
-        var (outcome, (rolls, imaginary)) = await Ended<(IReadOnlyList<double>, IReadOnlyList<double>)>(done => RollDice(dice, changes, roll?.Label ?? DefaultLabel, starts, done));
-        rolls ??= []; // ignored (the widget is off): none
-        imaginary ??= [];
-        return new(outcome, rolls, rolls.Sum()) { ImaginaryRolls = imaginary, ImaginaryTotal = Math.Round(imaginary.Sum(), Die.MaxPlaces) };
+        var (outcome, result) = await Ended<DiceResult?>(done => RollDice(dice, changes, roll?.Label ?? DefaultLabel, starts, done));
+        return result ?? new(outcome, [], 0); // ignored (the widget is off): none
     }
 
 
 
-    // ended gets how it ended and each die's number and imaginary part (empty unless it finished, the imaginary parts
-    // unless it had complex dice; on the UI thread). Gives whether it was queued (false: the widget is off)
-    public bool RollDice(string dice, DiceChanges? changes, string label, Action? starts, Action<RunOutcome, (IReadOnlyList<double>, IReadOnlyList<double>)> ended) => UiThread.Run<bool>(() =>
+    // ended gets how it ended and its result (each die's number and the totals, empty unless it finished; on the UI
+    // thread). Gives whether it was queued (false: the widget is off)
+    public bool RollDice(string dice, DiceChanges? changes, string label, Action? starts, Action<RunOutcome, DiceResult?> ended) => UiThread.Run<bool>(() =>
     {
         DiceRun? run = null;
         run = Find<DiceWidget>(dice, WidgetKind.Dice).TryQueueRoll(changes, label, out var error, starts,
-            outcome => ended(outcome, outcome == RunOutcome.Finished && run != null ? (run.Rolls, run.ImaginaryRolls) : ([], [])));
+            outcome => ended(outcome, run?.ResultFor(outcome)));
         if (error != "") throw Error(error);
         return run != null;
     });
@@ -202,7 +256,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     public DiceResult GetDiceResult(string dice) => UiThread.Run<DiceResult>(() =>
     {
         var found = Find<DiceWidget>(dice, WidgetKind.Dice);
-        return new(RunOutcome.Finished, found.LastRolls.ToList(), found.LastTotal) { ImaginaryRolls = found.LastImaginaryRolls.ToList(), ImaginaryTotal = found.LastImaginaryTotal };
+        return found.LastResult;
     });
 
 
@@ -340,10 +394,6 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     public void SetParty(string party, PartyChanges changes) => UiThread.Run(() =>
     {
         var found = Find<ImagePartyWidget>(party, WidgetKind.ImageParty);
-        if (changes.CanvasWidth != null || changes.CanvasHeight != null)
-        {
-            if (!found.TrySetCanvas(changes.CanvasWidth ?? found.CanvasWidth, changes.CanvasHeight ?? found.CanvasHeight)) throw Logged("canvas not set");
-        }
         if (changes.SpeedMultiplier is { } speed && !found.TrySetSpeedMultiplier(speed)) throw Logged("speed multiplier not set");
         if (changes.SizeMultiplier is { } size && !found.TrySetSizeMultiplier(size)) throw Logged("size multiplier not set");
         if (changes.Randomness is { } randomness && !found.TrySetRandomness(randomness)) throw Logged("randomness not set");
@@ -368,6 +418,25 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
         if (talking) found.SetTalkingImage(file);
         else found.SetIdleImage(file);
     });
+
+
+
+    // meter
+
+
+
+    public int ChangeMeter(string meter, int by) => UiThread.Run<int>(() => Find<MeterWidget>(meter, WidgetKind.Meter).ChangeLevel(by));
+
+
+
+    public void SetMeter(string meter, int level) => UiThread.Run(() =>
+    {
+        if (!Find<MeterWidget>(meter, WidgetKind.Meter).TrySetLevel(level)) throw Logged("level not set");
+    });
+
+
+
+    public int GetMeter(string meter) => UiThread.Run<int>(() => Find<MeterWidget>(meter, WidgetKind.Meter).Level);
 
 
 
@@ -422,6 +491,11 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
         var found = Find<WidgetModel>(name, null);
         return found as QueueWidget ?? throw Error($"widget '{found.Name}' has no queue (wheels, plinko, dice, alerts and clips do)");
     }
+
+
+
+    private static WidgetsConfigModel Config() =>
+        Need(GlobalContext.WidgetsComponentModel, "widgets").Config ?? throw Error("no widgets config");
 
 
 

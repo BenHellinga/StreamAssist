@@ -22,10 +22,31 @@ public interface IWidgets
     void SetVisible(string widget, Switch change);
 
     /// <summary>
-    /// Reloads every OBS browser source showing a widget (OBS's "Refresh cache of current page" button), e.g. after
+    /// Reloads every OBS browser source showing a widget canvas (OBS's "Refresh cache of current page" button), e.g. after
     /// OBS was opened before the app: OBS never retries a page that failed to load. Gives how many were reloaded.
     /// </summary>
     Task<int> RefreshInObsAsync();
+
+
+
+    // where widgets are: each is in a box on a canvas (a browser source in OBS)
+
+
+
+    /// <summary>Where a widget's box is on its canvas, in the canvas's pixels. A widget drawn in more than one place (a
+    /// meter: "Meter" and "Alarm") has a box for each region, picked by name (case ignored); empty: its first.</summary>
+    WidgetPlacement GetPlacement(string widget, string region = "");
+
+    /// <summary>Moves, resizes or turns a widget's box, or one region's (only what isn't null changes; saved, like dragging
+    /// it on its canvas). Width and height are 8 to 16384.</summary>
+    void SetPlacement(string widget, PlacementChanges changes, string region = "");
+
+    /// <summary>Moves a widget to another canvas of the config in use, in front of its widgets, keeping its box.</summary>
+    void MoveToCanvas(string widget, string canvas);
+
+    /// <summary>Turns a canvas of the config in use on (On), off (Off) or the other way (Toggle), saved. Off, its OBS page
+    /// draws nothing and every widget on it counts as off (new runs are ignored, queues end); on, each is as it was.</summary>
+    void SetCanvasOn(string canvas, Switch change);
 
 
 
@@ -181,6 +202,24 @@ public interface IWidgets
 
     /// <summary>Swaps its idle or talking image (an empty talking image uses the idle one).</summary>
     void SetBounceImage(string bounce, string file, bool talking = false);
+
+
+
+    // meter
+
+
+
+    /// <summary>
+    /// Raises the meter that many steps (negative lowers it), stopping at empty and full; gives the level it's at
+    /// now. While it's full its alarm goes. Its level is this session's (empty at startup).
+    /// </summary>
+    int ChangeMeter(string meter, int by);
+
+    /// <summary>Sets the meter's level, 0 (empty) to its steps (full).</summary>
+    void SetMeter(string meter, int level);
+
+    /// <summary>The meter's level, 0 (empty) to its steps (full).</summary>
+    int GetMeter(string meter);
 }
 
 
@@ -308,8 +347,16 @@ public sealed record PlinkoResult(RunOutcome Outcome, IReadOnlyList<string> Buck
 /// sides either way (negative: that part rolls negative) and its own decimal places (ImaginaryPlaces for the imaginary
 /// one); complex dice only bump into each other.
 /// </para>
+/// <para>
+/// Portion is how much of a die it is (-1 to 1): 1 a whole one; a part (0.5) is a whole die to the physics, drawn with
+/// the rest cut away, and counts that share of its number (half a d6 rolling 4 counts 2); negative, it's taken away: it
+/// fades in where it lands and is thrown backward off the board, counting minus its number (taken-away dice roll on
+/// their own, passing through the others; a negative-sided one still cancels out where it covers a normal one); 0 rolls
+/// nothing and counts 0 (it keeps "0d6" in the widget's dice). A part complex die is cut on screen instead: it keeps
+/// that share of its drawn width, from the left.
+/// </para>
 /// </summary>
-public sealed record Die(double Sides, string Color = "", string NumberColor = "", int Places = 0, double Imaginary = 0, int ImaginaryPlaces = 0)
+public sealed record Die(double Sides, string Color = "", string NumberColor = "", int Places = 0, double Imaginary = 0, int ImaginaryPlaces = 0, double Portion = 1)
 {
     /// <summary>The most sides a die can have (either way).</summary>
     public const int MaxSides = 1000;
@@ -317,7 +364,7 @@ public sealed record Die(double Sides, string Color = "", string NumberColor = "
     /// <summary>The most decimal places a die can have.</summary>
     public const int MaxPlaces = 6;
 
-    /// <summary>The most dice in one roll.</summary>
+    /// <summary>The most dice in one roll (a part die counts as one, a 0d one as none).</summary>
     public const int MaxDice = 100;
 
     /// <summary>The most sides each part of a complex die can have (either way).</summary>
@@ -334,19 +381,23 @@ public sealed record Die(double Sides, string Color = "", string NumberColor = "
 
     /// <summary>
     /// Dice from notation like "4d6 2d20", "d8, 3d10", "1d-6" (negative), "2d5.5" (decimal; the count is 1 when left
-    /// out) or "2d(6+4i)" (complex: "d(5.5-4i)", "d(-6+4.5i)", "d(-10-10i)"), with the widget's colours. Anything else, or too many
-    /// dice or sides, throws a <see cref="StreamAssistException"/> saying what's wrong.
+    /// out), "2d(6+4i)" (complex: "d(5.5-4i)", "d(-6+4.5i)", "d(-10-10i)"), "1.5d6" (a whole d6 and half of one), "-2d6"
+    /// (two taken away) or "0d6" (none), with the widget's colours. Anything else, or too many dice or sides, throws a
+    /// <see cref="StreamAssistException"/> saying what's wrong.
     /// </summary>
     public static IReadOnlyList<Die> Parse(string notation)
     {
         var dice = new List<Die>();
-        var complex = 0;
+        var (rolled, complex) = (0, 0);
         foreach (var part in Parts(notation))
         {
             var at = part.IndexOfAny(['d', 'D']);
-            var count = 1;
-            if (at < 0 || (at > 0 && !int.TryParse(part[..at], out count)))
+            var count = 1.0;
+            var countPlaces = 0;
+            if (at > 0 && part[..at] == "-") count = -1;
+            else if (at < 0 || (at > 0 && !TryNumber(part[..at], out count, out countPlaces)) || double.IsNaN(count) || double.IsInfinity(count))
                 throw new StreamAssistException($"'{part}' isn't dice like 2d6");
+            if (countPlaces > MaxPlaces) throw new StreamAssistException($"'{part}': a count has up to {MaxPlaces} decimal places");
             var text = part[(at + 1)..];
             double sides, imaginary = 0;
             int places, imaginaryPlaces = 0;
@@ -361,11 +412,18 @@ public sealed record Die(double Sides, string Color = "", string NumberColor = "
             }
             else if (!TryNumber(text, out sides, out places))
                 throw new StreamAssistException($"'{part}' isn't dice like 2d6");
-            if (count < 1) throw new StreamAssistException($"'{part}' has no dice");
-            if (dice.Count + count > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
+            var whole = Math.Floor(Math.Abs(count));
+            var share = Math.Round(Math.Abs(count) - whole, MaxPlaces);
+            var direction = Math.Sign(count);
+            if (whole + (share > 0 ? 1 : 0) + rolled > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
             if (Problem(sides, places, imaginary, imaginaryPlaces) is { Length: > 0 } problem) throw new StreamAssistException($"'{part}': {problem}");
-            for (var i = 0; i < count; i++) dice.Add(new Die(sides, Places: places, Imaginary: imaginary, ImaginaryPlaces: imaginaryPlaces));
-            if (imaginary != 0 && (complex += count) > MaxComplexDice) throw new StreamAssistException($"more than {MaxComplexDice} complex dice");
+            Die Made(double portion) => new(sides, Places: places, Imaginary: imaginary, ImaginaryPlaces: imaginaryPlaces, Portion: portion);
+            for (var i = 0; i < whole; i++) dice.Add(Made(direction));
+            if (share > 0) dice.Add(Made(direction * share));
+            if (count == 0) dice.Add(Made(0));
+            var thrown = (int)whole + (share > 0 ? 1 : 0);
+            rolled += thrown;
+            if (imaginary != 0 && (complex += thrown) > MaxComplexDice) throw new StreamAssistException($"more than {MaxComplexDice} complex dice");
         }
         return dice.Count > 0 ? dice : throw new StreamAssistException("no dice given");
     }
@@ -460,8 +518,8 @@ public sealed class DiceRoll
 
 
 /// <summary>
-/// How a roll ended, each die's number (in the order the dice were given) and their total (empty and 0 unless it
-/// finished). Complex dice's real parts are in Rolls and Total, their imaginary parts in ImaginaryRolls (every die's,
+/// How a roll ended, each die's number (in the order the dice were given; what it counts: a part die's share, a
+/// taken-away one's minus its number, 0d ones left out) and their total (empty and 0 unless it finished). Complex dice's real parts are in Rolls and Total, their imaginary parts in ImaginaryRolls (every die's,
 /// 0 for the rest) and ImaginaryTotal; TotalText writes it out ("12 + 7i", or "12" with no complex dice).
 /// </summary>
 public sealed record DiceResult(RunOutcome Outcome, IReadOnlyList<double> Rolls, double Total)
@@ -569,7 +627,27 @@ public sealed class PartyChanges
     public double? SizeMultiplier { get; init; }
     /// <summary>0: mirror bounces, 1: random ones.</summary>
     public double? Randomness { get; init; }
-    /// <summary>The screen they bounce around (set the OBS source to the same size).</summary>
-    public int? CanvasWidth { get; init; }
-    public int? CanvasHeight { get; init; }
+}
+
+
+
+/// <summary>
+/// Where a widget's box is on its canvas, in the canvas's pixels: its top left corner (before it's turned), its size,
+/// its turn (degrees clockwise round its middle, -180 to 180), whether it fills its canvas (then it's drawn over the whole
+/// canvas, unturned; the rest is kept for when it stops), and its canvas's name.
+/// </summary>
+public sealed record WidgetPlacement(double X, double Y, double Width, double Height, double Rotation, bool FillsCanvas, string Canvas);
+
+
+
+/// <summary>Changes to a widget's box: only the ones that aren't null.</summary>
+public sealed class PlacementChanges
+{
+    public double? X { get; init; }
+    public double? Y { get; init; }
+    public double? Width { get; init; }
+    public double? Height { get; init; }
+    /// <summary>Degrees clockwise round its middle.</summary>
+    public double? Rotation { get; init; }
+    public bool? FillsCanvas { get; init; }
 }

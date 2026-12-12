@@ -471,11 +471,13 @@ public sealed class DieShape
 
 
 // how a die's numbers are written (the preview and the page the same): 6 and 9 get a dot on dice that have both, so
-// they can't be mixed up; longer numbers are smaller to fit their face; dice with more sides than BigAbove have small
-// faces, so once they land their number is drawn big on them too
+// they can't be mixed up; longer numbers are smaller to fit their face (a negative die's sign makes it a bit smaller);
+// dice with more sides than BigAbove have small faces, so once they land their number is drawn big on them too; dice
+// with more than NumberedUpTo have no numbers on their faces at all (only the big one)
 public static class DiceNumbers
 {
     public const int BigAbove = 20;
+    public const int NumberedUpTo = 100;
 
 
 
@@ -510,10 +512,10 @@ public static class DiceNumbers
 
 
     // the text's font size as a share of its face's size (its inradius)
-    public static double SizeFor(string text) => text.TrimEnd('.').Length switch
+    public static double SizeFor(string text) => text.TrimStart('-').TrimEnd('.').Length switch
     {
         1 => 1.25,
         2 => 0.95,
         _ => 0.7,
-    };
+    } * (text.StartsWith('-') ? 0.8 : 1);
 }

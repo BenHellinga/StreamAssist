@@ -223,7 +223,7 @@ public partial class DashboardComponentViewModel : ViewModelBase
 
     private ViewModelBase Build(DashboardConfigModel config, DockLayoutNode node)
     {
-        if (node.IsDock) return new DockViewModel(_model, config, config.DockById(node.DockId!)!);
+        if (node.IsDock) return new DockViewModel(config, config.DockById(node.DockId!)!);
         return new DockSplitViewModel(config, node, node.Children.Select(c => Build(config, c)).ToList());
     }
 

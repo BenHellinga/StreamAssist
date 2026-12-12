@@ -23,16 +23,20 @@ namespace StreamAssist.Components.Widgets.Background;
 
 
 // runs the widgets: the server their pages come from (started once at startup, or on Start / Retry on the Connections
-// tab, a failure logged once), what each page is told to draw (everything when it connects, then each change), and the
+// tab, a failure logged once): each canvas's page (OBS's browser source) holds a frame per widget, laid out as its
+// boxes say, each frame showing its widget's own page. What each page is told to draw (everything when it connects,
+// then each change; a canvas's page its layout), and the
 // run each queue widget has going: a spin's timing (the ticks as slices pass the pointer, the win sound when it stops,
 // Land, then Finish once its winner has shown), a plinko drop's physics (stepped 50 times a second, sent to its pages
 // each time) and its pin and win sounds, a clip's length (it's finished then, the next queued one plays; its sound is
 // the page's, so OBS's), an alert's length (its video's when it stretches to it) and its sound, started with the
 // picture and faded with it. Each Mic Bounce's level from its microphone box (50 times a second); each image party's
-// items (moved 50 times a second, sent to its pages each time) and their shapes (read from their files). Sounds play
+// items (moved 50 times a second, sent to its pages each time) and their shapes (read from their files). Each full
+// meter's alarms (each on meter alarm going off for it), its sound looped until it isn't full (its page flashes in
+// step from when it started). Sounds play
 // through the app (the widget's output device), not OBS. Only the config in use's widgets run: a widget that stops
 // being in use (removed, another config picked) ends what it had queued. Each time OBS connects (at startup, Connect,
-// Retry), its browser sources showing a widget are reloaded: one OBS loaded before the app served it stays empty
+// Retry), its browser sources showing a canvas are reloaded: one OBS loaded before the app served it stays empty
 public sealed class WidgetManager : IDisposable
 {
     // constants
@@ -60,6 +64,7 @@ public sealed class WidgetManager : IDisposable
     private readonly Dictionary<WidgetRun, CancellationTokenSource> _timings; // spins, clips and alerts running, timed
     private readonly Dictionary<PlinkoWidget, PlinkoSounds> _plinkos; // the boards with a drop running, and their sounds
     private readonly Dictionary<AlertRun, SoundPlayback> _alertSounds; // the alerts' sounds playing
+    private readonly Dictionary<MeterWidget, MeterAlarm> _alarms; // the meters whose alarms are going (they're full)
     private WidgetsConfigModel? _config; // the one listened to
     private readonly List<WidgetModel> _widgets; // its widgets, listened to
     private TimeSpan _lastTick;
@@ -94,11 +99,12 @@ public sealed class WidgetManager : IDisposable
         _microphones = microphones;
         _obs = obs;
         _wasObsConnected = obs?.IsConnected ?? false;
-        _server = new(_ => WidgetPage.Html, ReadAsset);
+        _server = new(PageFor, ReadAsset);
         _clock = Stopwatch.StartNew();
         _timings = [];
         _plinkos = [];
         _alertSounds = [];
+        _alarms = [];
         _widgets = [];
         Status = ConnectionStatus.NotConnected;
         StatusMessage = "Not running";
@@ -125,14 +131,28 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    // a widget's address, for OBS (127.0.0.1 rather than localhost: browsers may try IPv6 first, which isn't served)
-    public static string UrlOf(int port, string name) => $"http://127.0.0.1:{port}/widget/{Uri.EscapeDataString(name)}";
+    // a canvas's address, for OBS (127.0.0.1 rather than localhost: browsers may try IPv6 first, which isn't served)
+    public static string CanvasUrlOf(int port, string canvas) => $"http://127.0.0.1:{port}/canvas/{Uri.EscapeDataString(canvas)}";
 
 
 
-    // whether an address is one of this server's widgets (as UrlOf gives it, or with localhost)
-    public static bool IsWidgetUrl(int port, string url) =>
-        new[] { "127.0.0.1", "localhost" }.Any(host => url.Trim().StartsWith($"http://{host}:{port}/widget/", StringComparison.OrdinalIgnoreCase));
+    // whether an address is one of this server's canvases (as CanvasUrlOf gives it, or with localhost)
+    public static bool IsCanvasUrl(int port, string url) =>
+        new[] { "127.0.0.1", "localhost" }.Any(host => url.Trim().StartsWith($"http://{host}:{port}/canvas/", StringComparison.OrdinalIgnoreCase));
+
+
+
+    // the page for an address: a canvas's (/canvas/<name>), or a widget's in its frame (/widget/<id>); null: none
+    private static string? PageFor(string path) =>
+        path.StartsWith("/canvas/") ? CanvasPage.Html : path.StartsWith("/widget/") ? WidgetPage.Html : null;
+
+
+
+    // what a page's connection is called (WidgetServer's name for it): a widget's by its id (so renaming or moving it
+    // doesn't reload its frame), a canvas's by its name
+    private static string KeyOf(WidgetModel widget, int region = 0) => "widget/" + FrameId(widget, region);
+    private static string FrameId(WidgetModel widget, int region) => region == 0 ? widget.Id : $"{widget.Id}.{region}"; // a region's page: <id>.<region>
+    private static string KeyOf(CanvasModel canvas) => "canvas/" + canvas.Name;
 
 
 
@@ -162,7 +182,7 @@ public sealed class WidgetManager : IDisposable
         if (connected && !_wasObsConnected && Status == ConnectionStatus.Connected)
         {
             var port = _model.Port;
-            _ = _obs.TryRefreshBrowserSourcesAsync("refresh widgets in obs", url => IsWidgetUrl(port, url));
+            _ = _obs.TryRefreshBrowserSourcesAsync("refresh widgets in obs", url => IsCanvasUrl(port, url));
         }
         _wasObsConnected = connected;
     }
@@ -188,17 +208,18 @@ public sealed class WidgetManager : IDisposable
 
 
     // a page connected (on the server's thread): it gets everything
-    private void OnPageJoined(string name) => Dispatcher.UIThread.Post(() => SendState(name));
+    private void OnPageJoined(string key) => Dispatcher.UIThread.Post(() => SendKey(key));
 
 
 
     // a page told us something (on the server's thread): an image party's image's shape, once it has loaded
-    private void OnPageMessage(string name, string json) => Dispatcher.UIThread.Post(() =>
+    private void OnPageMessage(string key, string json) => Dispatcher.UIThread.Post(() =>
     {
         try
         {
             var message = JsonNode.Parse(json);
-            if (message?["type"]?.GetValue<string>() != "aspect" || _config?.FindWidget(name) is not ImagePartyWidget party) return;
+            if (message?["type"]?.GetValue<string>() != "aspect" || !key.StartsWith("widget/")
+                || _config?.FindWidgetById(key["widget/".Length..]) is not ImagePartyWidget party) return;
             party.SetItemAspect(message["id"]!.GetValue<int>(), message["aspect"]!.GetValue<double>());
         }
         catch (Exception)
@@ -242,22 +263,85 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    private void SendState(string name)
+    private void SendState(WidgetModel widget)
     {
-        var widget = _config?.FindWidget(name);
-        _server.Send(name, (widget == null ? new JsonObject { ["type"] = "state", ["found"] = false } : StateOf(widget)).ToJsonString());
+        for (var region = 0; region < widget.RegionCount; region++) _server.Send(KeyOf(widget, region), StateOf(widget, region).ToJsonString());
+    }
+
+
+
+    // whatever page that is: a widget's state (found: false if it isn't in the config in use, so it shows nothing), or a
+    // canvas's layout
+    private void SendKey(string key)
+    {
+        if (key.StartsWith("canvas/"))
+        {
+            _server.Send(key, LayoutOf(_config?.FindCanvas(key["canvas/".Length..])).ToJsonString());
+            return;
+        }
+
+        var frame = key.StartsWith("widget/") ? key["widget/".Length..].Split('.') : [];
+        var widget = frame.Length > 0 ? _config?.FindWidgetById(frame[0]) : null;
+        var region = frame.Length > 1 && int.TryParse(frame[1], out var r) ? r : 0;
+        _server.Send(key, (widget == null || region >= widget.RegionCount ? new JsonObject { ["type"] = "state", ["found"] = false } : StateOf(widget, region)).ToJsonString());
     }
 
 
 
     private void SendAllStates()
     {
-        foreach (var name in _server.OpenNames()) SendState(name);
+        foreach (var key in _server.OpenNames()) SendKey(key);
     }
 
 
 
-    private static JsonObject StateOf(WidgetModel widget)
+    private void SendLayouts()
+    {
+        foreach (var key in _server.OpenNames().Where(k => k.StartsWith("canvas/"))) SendKey(key);
+    }
+
+
+
+    // a canvas's size and its widgets' frames, back first (so the front one is drawn last; a widget's regions in order):
+    // each its frame's id (its widget's, ".<region>" after it for a later region), where its box is (x, y, width, height, turn).
+    // A canvas that's off has no frames: nothing is drawn or run in it
+    private static JsonObject LayoutOf(CanvasModel? canvas) => canvas == null ? new() { ["type"] = "layout", ["found"] = false } : new()
+    {
+        ["type"] = "layout",
+        ["found"] = true,
+        ["width"] = canvas.Width,
+        ["height"] = canvas.Height,
+        ["widgets"] = new JsonArray([.. canvas.Widgets.Reverse().Where(_ => !canvas.IsDisabled).SelectMany(w => Enumerable.Range(0, w.RegionCount).Select(region =>
+        {
+            var box = canvas.RectOf(w, region);
+            return (JsonNode)new JsonObject { ["id"] = FrameId(w, region), ["x"] = box.X, ["y"] = box.Y, ["w"] = box.Width, ["h"] = box.Height, ["r"] = box.Rotation };
+        }))]),
+    };
+
+
+
+    // a meter's Alarm region is drawn by its own page kind
+    private JsonObject StateOf(WidgetModel widget, int region)
+    {
+        if (widget is MeterWidget alarm && region == MeterWidget.AlarmRegion)
+            return new JsonObject
+            {
+                ["type"] = "state",
+                ["found"] = true,
+                ["kind"] = "MeterAlarm",
+                ["disabled"] = widget.IsDisabled,
+                ["hidden"] = widget.IsHidden,
+                ["alertText"] = alarm.AlertText,
+                ["color"] = alarm.Color,
+                ["sirenUrl"] = AssetUrl(alarm.SirenImage),
+                ["alarmMs"] = _alarms.TryGetValue(alarm, out var going) ? (_clock.Elapsed - going.Started).TotalMilliseconds : null,
+            };
+        return StateOf(widget);
+    }
+
+
+
+    private JsonObject StateOf(WidgetModel widget)
     {
         var state = new JsonObject
         {
@@ -322,10 +406,18 @@ public sealed class WidgetManager : IDisposable
                 break;
 
             case ImagePartyWidget party:
-                state["canvas"] = new JsonArray(party.CanvasWidth, party.CanvasHeight);
+                state["canvas"] = new JsonArray(party.AreaWidth, party.AreaHeight);
                 state["items"] = new JsonArray([.. party.Frame().Select(i => (JsonNode)new JsonObject
                     { ["id"] = i.Id, ["url"] = AssetUrl(i.Path), ["w"] = i.Width, ["h"] = i.Height })]);
                 state["frame"] = PartyJson(party);
+                break;
+
+            case MeterWidget meter:
+                state["level"] = meter.Level;
+                state["steps"] = meter.Steps;
+                state["title"] = meter.ShownTitle;
+                state["titleFont"] = meter.TitleFont;
+                state["color"] = meter.Color;
                 break;
 
             case ClipWidget clip:
@@ -408,15 +500,18 @@ public sealed class WidgetManager : IDisposable
                 // only the faces that don't say their own number (the rest the page writes itself)
                 ["texts"] = new JsonObject([.. d.Faces.Labels.Keys
                     .Select(l => KeyValuePair.Create(l.ToString(System.Globalization.CultureInfo.InvariantCulture), (JsonNode?)d.Faces.TextOf(l)))]),
-                ["bigText"] = d.Faces.BigText,
+                ["bigText"] = d.BigText,
                 ["big"] = d.IsBig,
+                ["reversed"] = d.IsReversed, // a taken-away one: its path runs backward, it fades in
+                ["cut"] = d.Cut is { } cut ? new JsonArray(Math.Round(cut.Normal.X, 5), Math.Round(cut.Normal.Y, 5), Math.Round(cut.Normal.Z, 5), Math.Round(cut.Offset, 5)) : null,
+                ["share"] = Math.Abs(d.Portion), // a part complex die keeps this much of its drawn width
                 ["complex"] = d.Faces.Complex is { } complex ? ComplexJson(complex) : null,
                 ["path"] = new JsonArray([.. d.Path.Select((v, i) => (JsonNode)Math.Round(v, i % DieRoll.Stride < 3 ? 2 : 4))]),
             })]),
             ["sampleMs"] = DiceMotion.SampleSeconds * 1000,
             ["lengthMs"] = motion.Seconds * 1000,
             ["showMs"] = run.ShowSeconds * 1000,
-            ["total"] = run.ShowTotal && motion.Dice.Count > 1 ? motion.TotalText : null,
+            ["total"] = run.ShowTotal && motion.WantsTotal ? motion.TotalText : null,
             ["elapsedMs"] = run.Elapsed.TotalMilliseconds,
             ["paused"] = run.IsPaused, // frozen there until it's sent again
         };
@@ -534,6 +629,7 @@ public sealed class WidgetManager : IDisposable
         {
             _config.WidgetAdded -= OnWidgetAdded;
             _config.WidgetRemoved -= OnWidgetRemoved;
+            _config.LayoutChanged -= OnLayoutChanged;
         }
         foreach (var widget in _widgets.ToList()) Forget(widget);
 
@@ -542,24 +638,33 @@ public sealed class WidgetManager : IDisposable
 
         _config.WidgetAdded += OnWidgetAdded;
         _config.WidgetRemoved += OnWidgetRemoved;
+        _config.LayoutChanged += OnLayoutChanged;
         foreach (var widget in _config.Widgets) Listen(widget);
     }
 
 
 
-    private void OnWidgetAdded(WidgetModel widget, int _)
+    // its frame is made by its canvas's new layout (sent by LayoutChanged), and its page gets its state when it connects
+    private void OnWidgetAdded(WidgetModel widget)
     {
         Listen(widget);
-        SendState(widget.Name);
+        UpdateAlarms(); // an alarm added for a full meter goes off
     }
 
 
 
+    // its frame goes with its canvas's new layout; a page of it still open shows nothing
     private void OnWidgetRemoved(WidgetModel widget)
     {
         Forget(widget);
-        SendState(widget.Name);
+        UpdateAlarms(); // an alarm's meter removed: it stops
+        for (var region = 0; region < widget.RegionCount; region++)
+            _server.Send(KeyOf(widget, region), new JsonObject { ["type"] = "state", ["found"] = false }.ToJsonString());
     }
+
+
+
+    private void OnLayoutChanged() => SendLayouts();
 
 
 
@@ -582,6 +687,7 @@ public sealed class WidgetManager : IDisposable
         }
         if (widget is ClipWidget clip) clip.ClipRequested += OnClipRequested;
         if (widget is QueueWidget { Current: { } running }) OnRunStarted(running); // one that started before it was listened to
+        if (widget is MeterWidget) UpdateAlarms(); // one that was full in the config used before
     }
 
 
@@ -594,6 +700,7 @@ public sealed class WidgetManager : IDisposable
         if (widget is MicBounceWidget bounce) bounce.LiveChanged -= OnLiveChanged;
         if (widget is ImagePartyWidget party) party.ItemsChanged -= OnPartyItemsChanged;
         if (widget is ClipWidget clip) clip.ClipRequested -= OnClipRequested;
+        if (widget is MeterWidget meter) StopAlarm(meter);
         if (widget is QueueWidget queue)
         {
             queue.RunStarted -= OnRunStarted;
@@ -608,15 +715,23 @@ public sealed class WidgetManager : IDisposable
 
 
     // the events say which widget only by firing, so every widget's page is told again (cheap: a few small messages)
-    private void OnSettingsChanged() => SendAllStates();
-    private void OnNameChanged() => SendAllStates(); // its old address shows nothing now, its new one shows it
+    private void OnSettingsChanged()
+    {
+        UpdateAlarms(); // before the states, which say how far in the alarm is
+        SendAllStates();
+    }
+    private void OnNameChanged() // a meter's title can be its name, and an alarm finds its meter by name
+    {
+        UpdateAlarms();
+        SendAllStates();
+    }
 
 
 
     private void OnLiveChanged()
     {
         foreach (var bounce in _widgets.OfType<MicBounceWidget>())
-            _server.Send(bounce.Name, new JsonObject { ["type"] = "live", ["level"] = bounce.Level, ["isTalking"] = bounce.IsTalking }.ToJsonString());
+            _server.Send(KeyOf(bounce), new JsonObject { ["type"] = "live", ["level"] = bounce.Level, ["isTalking"] = bounce.IsTalking }.ToJsonString());
     }
 
 
@@ -659,7 +774,7 @@ public sealed class WidgetManager : IDisposable
         foreach (var party in _widgets.OfType<ImagePartyWidget>().Where(p => !p.IsDisabled && p.Items.Count > 0).ToList())
         {
             party.Step(seconds);
-            _server.Send(party.Name, PartyJson(party).ToJsonString());
+            _server.Send(KeyOf(party), PartyJson(party).ToJsonString());
         }
     }
 
@@ -712,7 +827,7 @@ public sealed class WidgetManager : IDisposable
         switch (run)
         {
             case WheelRun spin when Owner(run) is WheelWidget wheel:
-                _server.Send(wheel.Name, SpinJson(spin).ToJsonString());
+                _server.Send(KeyOf(wheel), SpinJson(spin).ToJsonString());
                 Time(run, ct => RunSpinAsync(wheel, spin, ct));
                 break;
 
@@ -720,11 +835,11 @@ public sealed class WidgetManager : IDisposable
                 var setup = drop.Setup;
                 var (pin, win) = Sounds($"plinko '{plinko.Name}'", setup.OutputDevice, (setup.Pin.Path, setup.Pin.Volume, "pin"), (setup.Win.Path, setup.Win.Volume, "win"));
                 _plinkos[plinko] = new(pin, win);
-                SendState(plinko.Name);
+                SendState(plinko);
                 break;
 
             case DiceRun roll when Owner(run) is DiceWidget dice:
-                SendState(dice.Name);
+                SendState(dice);
                 Time(run, ct => RunDiceAsync(dice, roll, ct));
                 break;
 
@@ -851,7 +966,7 @@ public sealed class WidgetManager : IDisposable
 
             var length = TimeSpan.FromSeconds(motion.Seconds);
             await WaitUntilAsync(run, length, ct);
-            land?.Invoke();
+            if (motion.Dice.Count > 0) land?.Invoke(); // no dice thrown (0d6): no sound, its total just shows
             dice.Land(run);
             await WaitUntilAsync(run, length + TimeSpan.FromSeconds(run.ShowSeconds), ct);
             _timings.Remove(run);
@@ -889,6 +1004,83 @@ public sealed class WidgetManager : IDisposable
 
 
 
+    // meter alarms: each one going off (on, in use) while its meter (on) is full, its sound looping until it isn't
+
+
+
+    // when it started (the page flashes from then, in step with the sound) and what it plays, so a change of sound
+    // starts it again
+    private sealed record MeterAlarm(TimeSpan Started, SoundPlayback? Sound, string SoundKey);
+
+
+
+    // whether a meter's alarm should be going: in use, on and full
+    private bool IsGoingOff(MeterWidget meter) => _widgets.Contains(meter) && meter is { IsDisabled: false, IsFull: true };
+
+
+
+    private void UpdateAlarms()
+    {
+        var stopped = _alarms.Keys.Where(a => !IsGoingOff(a)).ToList();
+        foreach (var alarm in stopped) StopAlarm(alarm);
+        var started = new List<MeterWidget>();
+        foreach (var alarm in _widgets.OfType<MeterWidget>().Where(IsGoingOff))
+        {
+            var key = $"{alarm.AlarmSound}|{alarm.AlarmVolume}|{alarm.OutputDevice}";
+            if (_alarms.TryGetValue(alarm, out var going) && going.SoundKey == key) continue;
+
+            StopAlarm(alarm);
+            var sound = OpenAlarm(alarm);
+            _alarms[alarm] = new(_clock.Elapsed, sound, key);
+            sound?.Start(() => { });
+            started.Add(alarm);
+        }
+
+        // a level change only fires its meter's events: the alarms' pages are told here
+        foreach (var alarm in stopped.Concat(started).Distinct().Where(_widgets.Contains)) SendState(alarm);
+    }
+
+
+
+    private void StopAlarm(MeterWidget alarm)
+    {
+        if (!_alarms.Remove(alarm, out var going)) return;
+        going.Sound?.Stop();
+    }
+
+
+
+    // its sound, looped (null if it's silent or can't play, said each time it starts)
+    private static SoundPlayback? OpenAlarm(MeterWidget alarm)
+    {
+        if (alarm.AlarmVolume <= 0) return null;
+
+        WaveStream wave;
+        if (alarm.AlarmSound == "") wave = MeterSounds.Alarm();
+        else
+        {
+            if (!AppPaths.TryResolveAsset(alarm.AlarmSound, out var full, out var error) || !File.Exists(full))
+            {
+                AppLog.WriteError($"meter '{alarm.Name}' can't play its alarm sound '{alarm.AlarmSound}' ({(error == "" ? "no such file" : error)})");
+                return null;
+            }
+            try
+            {
+                wave = AudioHelper.OpenFile(full);
+            }
+            catch (Exception ex)
+            {
+                AppLog.WriteError($"meter '{alarm.Name}' can't play its alarm sound '{alarm.AlarmSound}' ({ex.Message})");
+                return null;
+            }
+        }
+
+        var samples = new NAudio.Wave.SampleProviders.VolumeSampleProvider(new LoopSamples(wave)) { Volume = (float)alarm.AlarmVolume };
+        return AudioHelper.TryOpenSamples(samples, wave, alarm.OutputDevice);
+    }
+
+
+
     // plinko: stepping the boards with a drop running
 
 
@@ -919,7 +1111,7 @@ public sealed class WidgetManager : IDisposable
             }
             if (wins > 0) sounds.Win?.Invoke();
 
-            _server.Send(plinko.Name, FrameJson(plinko.Frame()).ToJsonString());
+            _server.Send(KeyOf(plinko), FrameJson(plinko.Frame()).ToJsonString());
             if (!plinko.IsBusy) _plinkos.Remove(plinko);
         }
     }
@@ -958,7 +1150,7 @@ public sealed class WidgetManager : IDisposable
         try
         {
             await WaitUntilAsync(run, TimeSpan.Zero, ct); // its start delay
-            SendState(clip.Name);
+            SendState(clip);
             await Task.Delay(TimeSpan.FromSeconds(run.Clip.Seconds + ClipWidget.LoadSeconds), ct);
             _timings.Remove(run);
             clip.Finish(run);
@@ -987,7 +1179,7 @@ public sealed class WidgetManager : IDisposable
                 if (length is { } seconds) widget.SetLength(run, seconds);
                 else AppLog.WriteWarning($"alert '{widget.Name}' can't read the length of '{run.File}', showing it for {run.Seconds:0.##} s");
             }
-            SendState(widget.Name);
+            SendState(widget);
 
             waiting = await Task.Run(() => OpenAlertSound(widget, run, full), ct);
             var showsAt = TimeSpan.FromSeconds(AlertWidget.LeadSeconds);
@@ -1076,12 +1268,14 @@ public sealed class WidgetManager : IDisposable
         {
             _config.WidgetAdded -= OnWidgetAdded;
             _config.WidgetRemoved -= OnWidgetRemoved;
+            _config.LayoutChanged -= OnLayoutChanged;
         }
         foreach (var widget in _widgets.ToList()) Forget(widget);
         foreach (var timing in _timings.Values) timing.Cancel();
         _timings.Clear();
         foreach (var sound in _alertSounds.Values.ToList()) sound.Stop();
         _alertSounds.Clear();
+        foreach (var alarm in _alarms.Keys.ToList()) StopAlarm(alarm);
         if (_microphones != null) _microphones.ExtraInputs = null;
         _server.Dispose();
     }

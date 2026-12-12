@@ -50,6 +50,7 @@ public sealed partial class AlertBodyViewModel : ViewModelBase, ICommitOnLeave
     [ObservableProperty] private string _previewText;
     [ObservableProperty] private IBrush _previewTextBrush;
     [ObservableProperty] private double _previewOpacity;
+    [ObservableProperty] private double _previewFontSize; // its text's size in canvas pixels, as the page draws it
 
 
 
@@ -194,13 +195,14 @@ public sealed partial class AlertBodyViewModel : ViewModelBase, ICommitOnLeave
     private void ShowPreview()
     {
         var showing = _alert.Showing;
-        var (file, text, color) = showing is { } run ? (run.File, run.Text, run.TextColor) : (_alert.File, _alert.Text, _alert.TextColor);
+        var (file, text, color, size) = showing is { } run ? (run.File, run.Text, run.TextColor, run.FontSize) : (_alert.File, _alert.Text, _alert.TextColor, _alert.FontSize);
 
         PreviewImage = file == "" || AlertWidget.IsVideoPath(file) ? null : Image(file);
         PreviewMediaName = file != "" && PreviewImage == null ? System.IO.Path.GetFileName(file) : "";
         PreviewText = text;
         PreviewTextBrush = Color.TryParse(color, out var parsed) ? new SolidColorBrush(parsed) : Brushes.White;
         PreviewOpacity = showing is { } shown ? shown.AlphaAt(shown.Position) : 1;
+        PreviewFontSize = size;
     }
 
 

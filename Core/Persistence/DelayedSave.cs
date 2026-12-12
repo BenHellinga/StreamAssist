@@ -14,10 +14,6 @@ public sealed class DelayedSave(Action save, TimeSpan delay) : IDisposable
 
 
 
-    public bool IsPending => _pending != null;
-
-
-
     public void Request()
     {
         _pending?.Dispose();

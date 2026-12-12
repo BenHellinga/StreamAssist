@@ -50,6 +50,7 @@ public class BindableModel : ModelBase, IJsonOnDeserialized
 
 
     private static readonly Dictionary<string, BindableModel> ScriptOwners = [];
+    private static IReadOnlySet<string>? _adopting; // while a config is restored (undo): its old bindings' script ids, taken over, not copied
 
 
 
@@ -362,6 +363,24 @@ public class BindableModel : ModelBase, IJsonOnDeserialized
 
 
 
+    // bindings loaded inside this take over these script ids from the bindings that have them (an undone config's old
+    // version replacing its current one: the same bindings, so the same files), instead of being copies with new files
+    public static T AdoptingScripts<T>(IReadOnlySet<string> scriptIds, Func<T> load)
+    {
+        var outer = _adopting;
+        _adopting = scriptIds;
+        try
+        {
+            return load();
+        }
+        finally
+        {
+            _adopting = outer;
+        }
+    }
+
+
+
     // 12 lowercase letters and digits, starting with a letter (it's part of the script's namespace)
     public static string NewScriptId()
     {
@@ -386,7 +405,7 @@ public class BindableModel : ModelBase, IJsonOnDeserialized
     {
         if (_scriptId == null) return;
 
-        if (ScriptOwners.TryGetValue(_scriptId, out var owner) && owner != this)
+        if (ScriptOwners.TryGetValue(_scriptId, out var owner) && owner != this && _adopting?.Contains(_scriptId) != true)
         {
             var copyId = Scripts?.NewScriptId() ?? NewScriptId();
             Scripts?.CopyScript(_scriptId, copyId);

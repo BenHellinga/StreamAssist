@@ -1,0 +1,178 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Widgets.UI.CanvasView"
+             x:DataType="ui:CanvasViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Widgets.UI"
+             xmlns:blocks="using:StreamAssist.Components.Blocks.UI"
+        xmlns:s="using:StreamAssist.Styles">
+
+    <!-- the block's corner buttons show only while the pointer is on its header (hidden by opacity, so nothing moves);
+         each widget on the stage sits where its box is (canvas pixels: the stage is the canvas, scaled to fit) -->
+
+    <UserControl.Styles>
+        <Style Selector="Border#Block > Panel > blocks|EditButtons.HoverOnly">
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+        </Style>
+        <Style Selector="Border#Block:pointerover > Panel > blocks|EditButtons.HoverOnly">
+            <Setter Property="Opacity" Value="1"/>
+            <Setter Property="IsHitTestVisible" Value="True"/>
+        </Style>
+        <Style Selector="ItemsControl.Stage > ContentPresenter" x:DataType="ui:WidgetRegionViewModel">
+            <Setter Property="Canvas.Left" Value="{Binding StageX}"/>
+            <Setter Property="Canvas.Top" Value="{Binding StageY}"/>
+            <Setter Property="Width" Value="{Binding StageWidth}"/>
+            <Setter Property="Height" Value="{Binding StageHeight}"/>
+            <Setter Property="RenderTransform" Value="{Binding StageTransform}"/>
+            <Setter Property="ZIndex" Value="{Binding StageLayer}"/>
+            <Setter Property="Opacity" Value="{Binding StageOpacity}"/>
+            <Setter Property="IsVisible" Value="{Binding IsOnStage}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <!-- a canvas block, like a widget box: a green outline (red while it's off: its page draws nothing, its widgets don't
+         run), a LineGap ring inside it. Its header: the name box, its size
+         (the size its browser source in OBS is set to) and its address (copied, or opened in a browser), cropped on the
+         right when the block is narrow; a divider at the ring, then (hidden while collapsed) its stage, a divider, and
+         its widgets' boxes, front first, with the drop zone at the end. The corner buttons (collapse, on / off, drag, remove) show on
+         hover, CornerGap from the border, out of the ring -->
+
+    <Border x:Name="Block" Classes="Panel Bound" Classes.Disabled="{Binding IsDisabled}" Padding="{s:Gap LineZoneAll}">
+        <Panel>
+            <DockPanel>
+
+                <StackPanel DockPanel.Dock="Top" ClipToBounds="True" Margin="{s:Gap PadAll}">
+                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+
+                        <TextBox Classes="Commit" Text="{Binding NameInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                 Height="{DynamicResource ControlHeight}" MinHeight="0" VerticalContentAlignment="Center"/>
+
+                        <TextBlock Classes="Label Colon" Text="Size:" VerticalAlignment="Center"/>
+                        <TextBox Classes="Commit" Text="{Binding WidthInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                 Height="{DynamicResource ControlHeight}" MinHeight="0" VerticalContentAlignment="Center"/>
+                        <TextBlock Classes="Label" Text="×" VerticalAlignment="Center"/>
+                        <TextBox Classes="Commit" Text="{Binding HeightInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
+                                 Height="{DynamicResource ControlHeight}" MinHeight="0" VerticalContentAlignment="Center"/>
+
+                        <!-- its address: one browser source in OBS, set to the same size -->
+                        <Button Content="Copy URL" Command="{Binding CopyUrlPressedCommand}" VerticalAlignment="Center"/>
+                        <Button Content="Open" Command="{Binding OpenPressedCommand}" VerticalAlignment="Center"/>
+                        <TextBlock Classes="Label" Text="{Binding Url}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <Border DockPanel.Dock="Top" Classes="Divider" IsVisible="{Binding !IsCollapsed}"/>
+
+                <StackPanel IsVisible="{Binding !IsCollapsed}">
+
+                    <!-- the stage: every widget's preview where its box is, then the outlines and handles over them (which
+                         take the pointer). Each preview is drawn at its box's size in canvas pixels, the whole canvas
+                         scaled to the block's width -->
+                    <StackPanel Margin="{s:Gap PadAll}" Spacing="{DynamicResource SmallVerticalGap}">
+                        <!-- every widget off the stage or back on (each box's Hide in Editor for one): hide them all, then
+                             show only the ones something is being lined up with -->
+                        <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}">
+                            <Button Content="Hide All in Editor" Command="{Binding HideAllInEditorPressedCommand}"/>
+                            <Button Content="Show All in Editor" Command="{Binding ShowAllInEditorPressedCommand}"/>
+                        </StackPanel>
+                        <ui:CanvasFrame CanvasWidth="{Binding CanvasWidth}" CanvasHeight="{Binding CanvasHeight}" HorizontalAlignment="Left">
+                            <Viewbox Stretch="Fill">
+                                <ItemsControl Classes="Stage" ItemsSource="{Binding StageItems}" ClipToBounds="True"
+                                              Width="{Binding CanvasWidth}" Height="{Binding CanvasHeight}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <Canvas/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="ui:WidgetRegionViewModel">
+                                            <ContentControl Content="{Binding Preview}"/>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+
+                                    <!-- each kind's preview, drawn like its page (the box in a widget's list shows its settings instead) -->
+                                    <ItemsControl.DataTemplates>
+                                        <DataTemplate DataType="ui:MicBounceBodyViewModel">
+                                            <ui:BouncePreview Source="{Binding PreviewImage}" Level="{Binding PreviewLevel}" BounceHeight="{Binding PreviewHeight}"/>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:WheelBodyViewModel">
+                                            <ui:WheelPreview MinTextSize="{DynamicResource WheelMinTextSize}"
+                                                             Slices="{Binding PreviewSlices}" Rotation="{Binding PreviewRotation}" Highlight="{Binding PreviewHighlight}"/>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:PlinkoBodyViewModel">
+                                            <ui:PlinkoPreview Frame="{Binding PreviewFrame}"/>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:DiceBodyViewModel">
+                                            <ui:DicePreview Frame="{Binding PreviewFrame}"/>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:ClipBodyViewModel">
+                                            <Image Source="{Binding Preview}" Stretch="Uniform"/>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:AlertBodyViewModel">
+                                            <DockPanel Opacity="{Binding PreviewOpacity}">
+                                                <TextBlock DockPanel.Dock="Bottom" Text="{Binding PreviewText}" Foreground="{Binding PreviewTextBrush}"
+                                                           FontSize="{Binding PreviewFontSize}" FontWeight="Bold" TextWrapping="Wrap" TextAlignment="Center"/>
+                                                <Image Source="{Binding PreviewImage}" Stretch="Uniform" VerticalAlignment="Top"/>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:ImagePartyBodyViewModel">
+                                            <ui:PartyPreview Frame="{Binding PreviewFrame}"/>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:MeterBodyViewModel">
+                                            <ui:MeterPreview Frame="{Binding Preview}"/>
+                                        </DataTemplate>
+                                        <DataTemplate DataType="ui:MeterAlarmStageViewModel">
+                                            <ui:MeterAlarmPreview Frame="{Binding Preview}"/>
+                                        </DataTemplate>
+                                    </ItemsControl.DataTemplates>
+                                </ItemsControl>
+                            </Viewbox>
+
+                            <ui:CanvasOverlay CanvasWidth="{Binding CanvasWidth}" CanvasHeight="{Binding CanvasHeight}"
+                                              Items="{Binding StageItems}" Selected="{Binding Selected}" Snaps="{Binding Snaps}"
+                                              Fill="{DynamicResource PanelFill}" EdgeBrush="{DynamicResource Border}"
+                                              BoxBrush="{DynamicResource Bound}" OffBrush="{DynamicResource Disabled}"
+                                              SelectedBrush="{DynamicResource Accent}" LabelBrush="{DynamicResource TextMuted}"/>
+                        </ui:CanvasFrame>
+                    </StackPanel>
+
+                    <Border Classes="Divider"/>
+
+                    <!-- its widgets' boxes, front first: dropping a card or a box on a box puts it before that one (the
+                         line above it lights up), dropping it on the ghost slot at the end adds it last (the slot lights
+                         up, a copied widget pastes there) -->
+                    <StackPanel Margin="{s:Gap PadAll}" Spacing="{DynamicResource SmallVerticalGap}">
+                        <ItemsControl ItemsSource="{Binding Widgets}" IsVisible="{Binding HasWidgets}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="ui:WidgetViewModel">
+                                    <Border Classes="Droppable InsertBefore"
+                                            DragDrop.DragOver="OnZoneDragOver"
+                                            DragDrop.DragLeave="OnZoneDragLeave"
+                                            DragDrop.Drop="OnZoneDrop">
+                                        <ui:WidgetView/>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <blocks:DropZone DragDrop.DragOver="OnZoneDragOver"
+                                         DragDrop.DragLeave="OnZoneDragLeave"
+                                         DragDrop.Drop="OnZoneDrop"/>
+                    </StackPanel>
+                </StackPanel>
+
+            </DockPanel>
+
+            <blocks:EditButtons Classes="HoverOnly" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="{s:Gap RingCornerMargin}"/>
+        </Panel>
+    </Border>
+
+</UserControl>

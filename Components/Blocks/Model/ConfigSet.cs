@@ -14,6 +14,23 @@ public interface INamedConfig : IDisposable
     string Name { get; }
     void SetName(string name); // only ConfigSet names configs (a copy gets its new name)
     event Action? Changed; // anything in it changed (saved)
+
+    // an undo is putting this in place of old (an earlier version of the same config): what only lives while the app runs
+    // (running timers, a meter's level) is taken over so it isn't lost
+    void TakeSessionStateFrom(INamedConfig old) { }
+}
+
+
+
+// what the undo history needs from a tab's configs, whatever they hold
+public interface IUndoableConfigSet
+{
+    IEnumerable<INamedConfig> Configs { get; }
+    event Action<INamedConfig>? ConfigAdded; // created, or put back by an undo
+    event Action<INamedConfig>? ConfigRemoved;
+    INamedConfig? FindConfig(string name);
+    string Snapshot(INamedConfig config); // as it's saved
+    bool TryRestore(string name, string json); // the config with that name becomes what the snapshot was
 }
 
 
@@ -36,7 +53,7 @@ public interface IConfigSet
 // tab runs at once. A tab starts with none, and while it has none nothing can be bound and nothing runs; the first one
 // starts empty, later ones as a copy of the selected one, and deleting the last goes back to none. Names are unique
 // (case ignored). Everything goes through the Try methods, so a block or chat command could switch configs too
-public sealed class ConfigSet<T> : IConfigSet, IDisposable where T : class, INamedConfig
+public sealed class ConfigSet<T> : IConfigSet, IUndoableConfigSet, IDisposable where T : class, INamedConfig
 {
     // constants
 
@@ -79,6 +96,8 @@ public sealed class ConfigSet<T> : IConfigSet, IDisposable where T : class, INam
     public event Action<T>? Removed; // after it's taken out, before it's disposed
     public event Action? ListChanged;
     public event Action? Changed; // anything to save: a config's contents, the list or the selection
+    private event Action<INamedConfig>? UntypedAdded;
+    private event Action<INamedConfig>? UntypedRemoved;
 
 
 
@@ -147,6 +166,7 @@ public sealed class ConfigSet<T> : IConfigSet, IDisposable where T : class, INam
         _items.Add(copy);
         copy.Changed += OnItemChanged;
         Added?.Invoke(copy);
+        UntypedAdded?.Invoke(copy);
         Select(copy);
         ListChanged?.Invoke();
         Changed?.Invoke();
@@ -174,6 +194,69 @@ public sealed class ConfigSet<T> : IConfigSet, IDisposable where T : class, INam
         _items.Remove(found);
         found.Changed -= OnItemChanged;
         Removed?.Invoke(found);
+        UntypedRemoved?.Invoke(found);
+        found.Dispose();
+        ListChanged?.Invoke();
+        Changed?.Invoke();
+        return true;
+    }
+
+
+
+    // undo / redo
+
+
+
+    IEnumerable<INamedConfig> IUndoableConfigSet.Configs => _items;
+    event Action<INamedConfig>? IUndoableConfigSet.ConfigAdded { add => UntypedAdded += value; remove => UntypedAdded -= value; }
+    event Action<INamedConfig>? IUndoableConfigSet.ConfigRemoved { add => UntypedRemoved += value; remove => UntypedRemoved -= value; }
+    INamedConfig? IUndoableConfigSet.FindConfig(string name) => Find(name);
+    string IUndoableConfigSet.Snapshot(INamedConfig config) => JsonSerializer.Serialize((T)config);
+
+
+
+    // the config named name swapped for one loaded from json (what it was saved as earlier), the way switching configs
+    // swaps them: what shows or runs the old one lets go of it and takes the new one (its runs end, like a switch's).
+    // Its bindings keep their script files, and what only lives while the app runs is carried over
+    public bool TryRestore(string name, string json)
+    {
+        var found = Find(name);
+        if (found == null)
+        {
+            AppLog.WriteError($"can't restore {_what} '{name.Trim()}', not found");
+            return false;
+        }
+
+        T? fresh;
+        try
+        {
+            fresh = BindableModel.AdoptingScripts(ScriptIdsIn(JsonSerializer.Serialize(found)), () => JsonSerializer.Deserialize<T>(json));
+        }
+        catch (Exception ex)
+        {
+            AppLog.WriteError($"can't restore {_what} '{found.Name}' ({ex.Message})");
+            return false;
+        }
+        if (fresh == null)
+        {
+            AppLog.WriteError($"can't restore {_what} '{found.Name}'");
+            return false;
+        }
+
+        fresh.SetName(found.Name);
+        fresh.TakeSessionStateFrom(found);
+        _items[_items.IndexOf(found)] = fresh;
+        found.Changed -= OnItemChanged;
+        fresh.Changed += OnItemChanged;
+        Added?.Invoke(fresh);
+        UntypedAdded?.Invoke(fresh);
+        if (found == _selected)
+        {
+            _selected = fresh;
+            SelectedChanged?.Invoke(found, fresh);
+        }
+        Removed?.Invoke(found);
+        UntypedRemoved?.Invoke(found);
         found.Dispose();
         ListChanged?.Invoke();
         Changed?.Invoke();
@@ -268,6 +351,27 @@ public sealed class ConfigSet<T> : IConfigSet, IDisposable where T : class, INam
 
 
     private void OnItemChanged() => Changed?.Invoke();
+
+
+
+    // every binding's script id in a saved config ("script": its id)
+    private static HashSet<string> ScriptIdsIn(string json)
+    {
+        var ids = new HashSet<string>();
+        void Walk(System.Text.Json.Nodes.JsonNode? node)
+        {
+            if (node is System.Text.Json.Nodes.JsonObject obj)
+                foreach (var (key, value) in obj)
+                {
+                    if (key == "script" && value is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var id)) ids.Add(id);
+                    else Walk(value);
+                }
+            else if (node is System.Text.Json.Nodes.JsonArray array)
+                foreach (var item in array) Walk(item);
+        }
+        Walk(System.Text.Json.Nodes.JsonNode.Parse(json));
+        return ids;
+    }
 
 
 

@@ -10,7 +10,7 @@
          preview: the image as the page shows it, risen as far as you're loud right now. The divider runs the body's full
          height (a line keeps its own LineGap zones), the settings and preview pad ContentPadding inside them -->
 
-    <Grid ColumnDefinitions="Auto,Auto,*">
+    <Grid>
 
         <Grid Grid.Column="0" ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" VerticalAlignment="Top" Margin="{s:Gap PadAll}"
               RowSpacing="{DynamicResource SmallVerticalGap}" ColumnSpacing="{DynamicResource SmallHorizontalGap}">
@@ -48,12 +48,6 @@
             <TextBox Grid.Row="6" Grid.Column="1" Classes="Commit" Text="{Binding SmoothingInput}" HorizontalAlignment="Left"
                      MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
         </Grid>
-
-        <Border Grid.Column="1" Classes="VerticalDivider"/>
-
-        <ui:BouncePreview Grid.Column="2" Margin="{s:Gap PadAll}"
-                          MinWidth="{DynamicResource WidgetPreviewMinWidth}" MinHeight="{DynamicResource WidgetPreviewMinHeight}"
-                          Source="{Binding PreviewImage}" Level="{Binding PreviewLevel}" BounceHeight="{Binding PreviewHeight}"/>
 
     </Grid>
 

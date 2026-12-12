@@ -47,6 +47,7 @@ public sealed class MicBounceWidget : WidgetModel
 
 
     [JsonIgnore] public override WidgetKind Kind => WidgetKind.MicBounce;
+    [JsonIgnore] protected override (double Width, double Height, bool FillsCanvas) NewBox => (400, 500, false);
     [JsonIgnore] public string IdleImage => _idleImage; // inside Assets/, like Play Sound's file
     [JsonIgnore] public string TalkingImage => _talkingImage; // empty: the idle one while talking too
     [JsonIgnore] public string? Microphone => _microphone;

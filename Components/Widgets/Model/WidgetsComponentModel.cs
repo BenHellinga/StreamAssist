@@ -9,10 +9,10 @@ namespace StreamAssist.Components.Widgets.Model;
 
 
 
-// the Widgets tab: widgets drawn on stream through their own browser sources, one config in use at a time (blocks find
-// widgets by name in it, the same way they find docks). Also the widget server's settings, shown on the Connections tab:
-// the port its pages are on (pick one and leave it, OBS's sources keep the address) and whether it starts with the
-// app. Everything is saved to Config/widgets.json (WidgetsSaveManager)
+// the Widgets tab: widgets drawn on stream in canvases (each a browser source in OBS), one config in use at a time (blocks
+// find widgets by name in it, the same way they find docks), and how its canvas editors snap. Also the widget server's
+// settings, shown on the Connections tab: the port its pages are on (pick one and leave it, OBS's sources keep the
+// address) and whether it starts with the app. Everything is saved to Config/widgets.json (WidgetsSaveManager)
 public sealed class WidgetsComponentModel : IDisposable
 {
     // constants
@@ -31,6 +31,7 @@ public sealed class WidgetsComponentModel : IDisposable
     private int _port;
     private bool _startOnStartup;
     private bool _isEnabled; // this session: the server runs
+    private bool _snaps; // boxes dragged on a canvas snap to its edges and middle and to the other boxes
 
 
 
@@ -43,6 +44,7 @@ public sealed class WidgetsComponentModel : IDisposable
     [JsonIgnore] public int Port => _port;
     [JsonIgnore] public bool StartOnStartup => _startOnStartup;
     [JsonIgnore] public bool IsEnabled => _isEnabled;
+    [JsonIgnore] public bool Snaps => _snaps;
 
 
 
@@ -78,6 +80,13 @@ public sealed class WidgetsComponentModel : IDisposable
         set => _startOnStartup = _isEnabled = value;
     }
 
+    [JsonInclude] [JsonPropertyName("snaps")]
+    private bool JsonSnaps
+    {
+        get => _snaps;
+        set => _snaps = value;
+    }
+
 
 
     // events
@@ -86,6 +95,7 @@ public sealed class WidgetsComponentModel : IDisposable
 
     public event Action? Changed; // anything saved changed
     public event Action? ServerChanged; // the port changed, started / stopped, or a restart was asked for
+    public event Action? SnapsChanged;
 
 
 
@@ -95,10 +105,11 @@ public sealed class WidgetsComponentModel : IDisposable
 
     public WidgetsComponentModel()
     {
-        _configs = new("widgets config", () => new WidgetsConfigModel());
+        _configs = new("widgets config", WidgetsConfigModel.CreateEmpty);
         _port = DefaultPort;
         _startOnStartup = true;
         _isEnabled = true;
+        _snaps = true;
 
         _configs.Changed += OnConfigsChanged;
     }
@@ -106,12 +117,6 @@ public sealed class WidgetsComponentModel : IDisposable
 
 
     // public api
-
-
-
-    // every widget's binding in the config in use (an image party's When Corner Hit), e.g. for a script finding one by label
-    public IEnumerable<BindableModel> BindablesInUse() =>
-        _configs.Selected?.Widgets.OfType<ImagePartyWidget>().Select(widget => widget.CornerBindable).OfType<BindableModel>() ?? [];
 
 
 
@@ -191,6 +196,16 @@ public sealed class WidgetsComponentModel : IDisposable
     {
         if (startOnStartup == _startOnStartup) return;
         _startOnStartup = startOnStartup;
+        Changed?.Invoke();
+    }
+
+
+
+    public void SetSnaps(bool snaps)
+    {
+        if (snaps == _snaps) return;
+        _snaps = snaps;
+        SnapsChanged?.Invoke();
         Changed?.Invoke();
     }
 

@@ -6,12 +6,22 @@
              xmlns:ui="using:StreamAssist.Components.Widgets.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- the config bar (the widgets switch with it), a divider, then the widget boxes | the widget list past a splitter
-         (like the Input tab's input device list) -->
+    <!-- the config bar (the canvases switch with it), a divider, the stages' settings (they don't scroll away), a
+         divider, then the canvases | the widget list past a splitter (like the Input tab's input device list) -->
 
     <DockPanel>
 
-        <ContentControl DockPanel.Dock="Top" Content="{Binding WidgetList.ConfigBar}" Margin="{s:Gap PadAll}"/>
+        <ContentControl DockPanel.Dock="Top" Content="{Binding CanvasList.ConfigBar}" Margin="{s:Gap PadAll}"/>
+
+        <Border DockPanel.Dock="Top" Classes="Divider"/>
+
+        <!-- how dragging on a stage works, said where it's set (there are no hover tips) -->
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="{DynamicResource MediumHorizontalGap}" Margin="{s:Gap PadAll}"
+                    ClipToBounds="True">
+            <CheckBox Content="Snap to edges and middles" IsChecked="{Binding CanvasList.Snaps}" VerticalAlignment="Center"/>
+            <TextBlock Classes="Label" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"
+                       Text="Drag a widget to move it, its handles to resize or turn it · Shift: keep its shape, turn in 15° steps · Alt: don't snap · Arrows: nudge · Esc: undo a drag"/>
+        </StackPanel>
 
         <Border DockPanel.Dock="Top" Classes="Divider"/>
 
@@ -22,7 +32,7 @@
                 <ColumnDefinition Width="{Binding WidgetListWidth, Mode=TwoWay}" MinWidth="100"/>
             </Grid.ColumnDefinitions>
 
-            <ui:WidgetListView Grid.Column="0" DataContext="{Binding WidgetList}"/>
+            <ui:CanvasListView Grid.Column="0" DataContext="{Binding CanvasList}"/>
 
             <GridSplitter Grid.Column="1" Classes="ColumnSplitter"/>
 

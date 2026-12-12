@@ -16,8 +16,8 @@ public class RemovePartyItemAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Remove Party Item";
-    [JsonIgnore] public override string Description => "Takes every copy of the file in File off the image party widget named in Widget (case ignored). Not on it: an error.";
-    [JsonIgnore] public override string? Subgroup => "Image Party";
+    [JsonIgnore] public override string Description => "Takes every copy of the file in File off the bouncing images widget named in Widget (case ignored). Not on it: an error.";
+    [JsonIgnore] public override string? Subgroup => "Bouncing Images";
 
 
 

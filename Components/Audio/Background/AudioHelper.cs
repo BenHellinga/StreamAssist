@@ -68,16 +68,6 @@ public static class AudioHelper
 
 
 
-    public static bool TryPlaySound(string path, float volume = 1.0f, string? deviceName = null)
-    {
-        if (TryOpenSound(path, volume, deviceName) is not { } playback) return false;
-
-        playback.Start(() => { });
-        return true;
-    }
-
-
-
     // a sound ready to play (not started), e.g. for a sound dock's queue; null if it can't be (logged). A folder gives
     // one of its sounds at random (e.g. Sounds/hype for variety), weighted by the [number] a file's name ends with (PickWeighted)
     public static SoundPlayback? TryOpenSound(string path, float volume = 1.0f, string? deviceName = null)

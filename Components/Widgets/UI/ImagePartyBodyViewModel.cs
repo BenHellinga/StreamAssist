@@ -19,37 +19,10 @@ namespace StreamAssist.Components.Widgets.UI;
 
 
 
-// which widget binding is open in the Widgets tab's bottom editor (at most one; for now an image party's When Corner Hit)
-public static class WidgetBindingSelection
-{
-    private static ImagePartyWidget? _selected;
-
-    public static ImagePartyWidget? Selected => _selected;
-
-    public static event Action? Changed;
-
-
-
-    // clicking the open bind box again closes it
-    public static void Toggle(ImagePartyWidget party) => Set(_selected == party ? null : party);
-
-
-
-    public static void Set(ImagePartyWidget? party)
-    {
-        if (_selected == party) return;
-
-        _selected = party;
-        Changed?.Invoke();
-    }
-}
-
-
-
-// an Image Party box's settings (canvas size, randomness, size and speed multipliers for every item), its When Corner
-// Hit bind box, its Items heading (Clear, Add Item, Parameters: the add settings, a row each: file and Browse…, size,
-// speed, how long, how many copies; the boxes keep what was typed, for another), its items (a row each: file, size, speed, time left, remove) and its preview: the canvas with
-// everything bouncing (an image as it is, a gif's first frame). Typed values apply when their box is left, a refused one
+// an Image Party box's Settings (randomness, size and speed multipliers for every item) and Parameters (the add
+// settings, a row each: file and Browse…, size, speed, how long, how many copies; the boxes keep what was typed, for
+// another), its Items row (Clear, Add Item), its items (a row each: file, size, speed, time left, remove) and what its preview on its canvas
+// draws: everything bouncing in its box (an image as it is, a gif's first frame). Typed values apply when their box is left, a refused one
 // is put back
 public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLeave
 {
@@ -60,8 +33,6 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
     private readonly ImagePartyWidget _party;
     private readonly Dictionary<string, Bitmap?> _bitmaps; // the preview's images by path, loaded once
 
-    [ObservableProperty] private string _canvasWidthInput;
-    [ObservableProperty] private string _canvasHeightInput;
     [ObservableProperty] private string _speedMultiplierInput;
     [ObservableProperty] private string _randomnessInput;
     [ObservableProperty] private string _sizeMultiplierInput;
@@ -71,6 +42,7 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
     [ObservableProperty] private string _newSecondsInput; // empty: until it's removed
     [ObservableProperty] private string _newCountInput;
     [ObservableProperty] private bool _isEmpty; // clear dimmed
+    [ObservableProperty] private bool _isSettingsOpen; // its settings show
     [ObservableProperty] private bool _isParametersOpen; // the add settings show
     [ObservableProperty] private PartyPreviewFrame _previewFrame;
 
@@ -81,7 +53,6 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
 
 
     public ObservableCollection<PartyItemRowViewModel> Rows { get; }
-    public CornerBindBoxViewModel CornerBindBox { get; }
 
 
 
@@ -94,10 +65,7 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
         _party = party;
         _bitmaps = [];
         Rows = [];
-        CornerBindBox = new(party);
 
-        _canvasWidthInput = "";
-        _canvasHeightInput = "";
         _speedMultiplierInput = "";
         _randomnessInput = "";
         _sizeMultiplierInput = "";
@@ -123,11 +91,6 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
 
     public void Commit()
     {
-        if (!int.TryParse(CanvasWidthInput.Trim(), out var width) || !int.TryParse(CanvasHeightInput.Trim(), out var height) || !_party.TrySetCanvas(width, height))
-        {
-            CanvasWidthInput = _party.CanvasWidth.ToString(CultureInfo.InvariantCulture);
-            CanvasHeightInput = _party.CanvasHeight.ToString(CultureInfo.InvariantCulture);
-        }
         if (!TryParse(SpeedMultiplierInput, out var speed) || !_party.TrySetSpeedMultiplier(speed)) SpeedMultiplierInput = Format(_party.SpeedMultiplier);
         if (!TryParse(RandomnessInput, out var randomness) || !_party.TrySetRandomness(randomness)) RandomnessInput = Format(_party.Randomness);
         if (!TryParse(SizeMultiplierInput, out var multiplier) || !_party.TrySetSizeMultiplier(multiplier)) SizeMultiplierInput = Format(_party.SizeMultiplier);
@@ -142,13 +105,13 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
         if (!TryRead(NewSizeInput, "size", out var size) || !TryRead(NewSpeedInput, "speed", out var speed) || !TryRead(NewSecondsInput, "time", out var seconds)) return;
         if (!int.TryParse(NewCountInput.Trim(), out var count) || count < 1)
         {
-            AppLog.WriteError($"can't add to image party '{_party.Name}', '{NewCountInput.Trim()}' copies isn't a whole number from 1");
+            AppLog.WriteError($"can't add to bouncing images widget '{_party.Name}', '{NewCountInput.Trim()}' copies isn't a whole number from 1");
             return;
         }
 
         if (!System.IO.File.Exists(AppPaths.TryResolveAsset(NewFileInput, out var full, out _) ? full : ""))
         {
-            AppLog.WriteError($"can't add to image party '{_party.Name}', no file '{NewFileInput.Trim()}' in assets");
+            AppLog.WriteError($"can't add to bouncing images widget '{_party.Name}', no file '{NewFileInput.Trim()}' in assets");
             return;
         }
         _party.TryAddItems(NewFileInput, Enumerable.Repeat((seconds, size, speed), count).ToList());
@@ -167,6 +130,10 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
 
 
     [RelayCommand] private void OnClearPressed() => _party.ClearItems();
+
+
+
+    [RelayCommand] private void OnSettingsTogglePressed() => IsSettingsOpen = !IsSettingsOpen;
 
 
 
@@ -200,8 +167,6 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
 
     private void ShowSettings()
     {
-        CanvasWidthInput = _party.CanvasWidth.ToString(CultureInfo.InvariantCulture);
-        CanvasHeightInput = _party.CanvasHeight.ToString(CultureInfo.InvariantCulture);
         SpeedMultiplierInput = Format(_party.SpeedMultiplier);
         RandomnessInput = Format(_party.Randomness);
         SizeMultiplierInput = Format(_party.SizeMultiplier);
@@ -213,7 +178,7 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
     {
         var items = _party.Frame();
         foreach (var item in items.Where(i => !_bitmaps.ContainsKey(i.Path))) _bitmaps[item.Path] = Load(item.Path);
-        return new(_party.CanvasWidth, _party.CanvasHeight, items, _bitmaps);
+        return new(_party.AreaWidth, _party.AreaHeight, items, _bitmaps);
     }
 
 
@@ -273,7 +238,7 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
             return true;
         }
 
-        AppLog.WriteError($"can't add to image party '{_party.Name}', {what} '{text.Trim()}' isn't a number");
+        AppLog.WriteError($"can't add to bouncing images widget '{_party.Name}', {what} '{text.Trim()}' isn't a number");
         return false;
     }
 
@@ -293,7 +258,6 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
         _party.ItemsChanged -= SyncRows;
         _party.LiveChanged -= OnPartyLiveChanged;
         foreach (var row in Rows) row.Dispose();
-        CornerBindBox.Dispose();
         foreach (var bitmap in _bitmaps.Values) bitmap?.Dispose();
     }
 }
@@ -301,7 +265,7 @@ public sealed partial class ImagePartyBodyViewModel : ViewModelBase, ICommitOnLe
 
 
 // what the preview draws: the canvas size, the items where they are, and the images it has for them
-public sealed record PartyPreviewFrame(int CanvasWidth, int CanvasHeight, IReadOnlyList<PartyItemState> Items, IReadOnlyDictionary<string, Bitmap?> Images);
+public sealed record PartyPreviewFrame(double AreaWidth, double AreaHeight, IReadOnlyList<PartyItemState> Items, IReadOnlyDictionary<string, Bitmap?> Images);
 
 
 
@@ -395,146 +359,4 @@ public sealed partial class PartyItemRowViewModel : ViewModelBase, ICommitOnLeav
 
 
     public override void Dispose() => _item.Changed -= Show;
-}
-
-
-
-// the When Corner Hit bind box, like a dock button's: click to edit its binding below, drop a binding on it, edit
-// buttons on hover, it flashes when it runs
-public sealed partial class CornerBindBoxViewModel : ViewModelBase, IDroppable, IEditButtons
-{
-    // private
-
-
-
-    private readonly ImagePartyWidget _party;
-    private BindableModel? _bindable;
-    private readonly Flash _flash;
-
-    [ObservableProperty] private bool _isBound;
-    [ObservableProperty] private bool _isDisabled;
-    [ObservableProperty] private bool _isTriggered;
-
-
-
-    // public
-
-
-
-    public bool CanCollapse => false;
-    public bool IsCollapsed => false;
-    public bool CanCopy => true;
-    public bool CanToggle => true;
-    [RelayCommand] private void OnCopyButtonPressed() { if (_bindable != null) BlockClipboard.CopyBindable(_bindable); }
-
-
-
-    // constructor
-
-
-
-    public CornerBindBoxViewModel(ImagePartyWidget party)
-    {
-        _party = party;
-        _flash = new(isOn => IsTriggered = isOn);
-        SetBindable(_party.CornerBindable);
-
-        _party.CornerBindableChanged += OnCornerBindableChanged;
-    }
-
-
-
-    // ui events
-
-
-
-    public void OnBindBoxClicked() => WidgetBindingSelection.Toggle(_party);
-
-
-
-    [RelayCommand] private void OnToggleButtonPressed() => _bindable?.SetIsDisabled(!_bindable.IsDisabled);
-    [RelayCommand] private void OnRemoveButtonPressed() => _party.UnbindCorner();
-    [RelayCommand] private void OnCollapseButtonPressed() { }
-
-
-
-    // drag drop: a whole binding (from a key or another bind box) while it has none
-
-
-
-    public bool CanAcceptDropPayload(object payload) => payload is BindableDragPayload dragged && dragged.Bindable != _bindable && _party.CornerBindable == null;
-
-
-
-    public bool PassesOn(object payload) => false;
-
-
-
-    public void OnDroppedOn(object payload, object? zoneContext)
-    {
-        if (payload is not BindableDragPayload dragged) return;
-
-        var copy = BindableModel.DeepCopy(dragged.Bindable);
-        if (!_party.TryBindCorner(copy))
-        {
-            copy.Dispose();
-            return;
-        }
-        dragged.RemoveFromSource?.Invoke(); // only once the copy is safely bound
-    }
-
-
-
-    public object? GetDragPayload() => _bindable == null ? null : new BindableDragPayload(_bindable, _party.UnbindCorner);
-
-
-
-    // model events
-
-
-
-    private void OnCornerBindableChanged() => SetBindable(_party.CornerBindable);
-    private void OnBindableChanged() => IsBound = _bindable?.HasContent ?? false;
-    private void OnBindableIsDisabledChanged(bool isDisabled) => IsDisabled = isDisabled;
-    private void OnBindableTriggered() => _flash.Trigger();
-
-
-
-    // helpers
-
-
-
-    private void SetBindable(BindableModel? bindable)
-    {
-        if (_bindable != null)
-        {
-            _bindable.Changed -= OnBindableChanged;
-            _bindable.IsDisabledChanged -= OnBindableIsDisabledChanged;
-            _bindable.Triggered -= OnBindableTriggered;
-        }
-
-        _bindable = bindable;
-        IsBound = _bindable?.HasContent ?? false;
-        IsDisabled = _bindable?.IsDisabled ?? false;
-
-        if (_bindable != null)
-        {
-            _bindable.Changed += OnBindableChanged;
-            _bindable.IsDisabledChanged += OnBindableIsDisabledChanged;
-            _bindable.Triggered += OnBindableTriggered;
-        }
-    }
-
-
-
-    // disposal
-
-
-
-    public override void Dispose()
-    {
-        _party.CornerBindableChanged -= OnCornerBindableChanged;
-        SetBindable(null);
-        _flash.Dispose();
-    }
 }

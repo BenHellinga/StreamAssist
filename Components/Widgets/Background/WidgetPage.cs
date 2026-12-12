@@ -2,8 +2,8 @@ namespace StreamAssist.Components.Widgets.Background;
 
 
 
-// the page every widget's address serves (OBS's browser source): transparent, it connects back to the app
-// (/ws/<name>) and draws what it's told. Mic Bounce: the image, eased between the app's level updates (50 a second) so it
+// the page every widget's address serves (/widget/<id>, in its frame on its canvas's page, the frame its box's size):
+// transparent, it connects back to the app (/ws/widget/<id>) and draws what it's told, fitted to its frame. Mic Bounce: the image, eased between the app's level updates (50 a second) so it
 // glides. Wheel: drawn on a canvas, spinning with the same curve the app times its ticks with (1 - (1 - x)^4), then
 // the rest of the wheel darkens and the winner shows in front for a while. Plinko: the board (sent when anything about it
 // changes) and its balls, sent 50 times a second while there are any, drawn a little behind so each ball glides between
@@ -15,6 +15,9 @@ namespace StreamAssist.Components.Widgets.Background;
 // starts its sound then too); a video plays muted (the app plays its sound) from then, put back in step if it drifts.
 // Dice: the board fitted to the page, each die where the app worked out it would be (its path, sampled, glided between)
 // and turned the same way, each face lit and numbered, then the total in front, all fading out at the end.
+// Meter: the gauge fitted to the page, its fill easing to each level, sliding down out of the page while empty; full,
+// it shakes and glows. Meter Alarm (a meter's Alarm region): laid out in its box; while its meter is full, the text flashing
+// in step with the app's sound between two siren lights at its ends (its image, or drawn ones spinning their beams round).
 // It only draws while something moves (a level changing, a spin, the winner fading, balls on the board, an alert) and
 // sits idle otherwise, also while its widget is off or hidden (it shows nothing).
 // If the app goes away it shows nothing and keeps trying to reconnect, so a restart needs nothing done in OBS
@@ -30,6 +33,8 @@ public static class WidgetPage
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
   #bounce { position: absolute; left: 50%; bottom: 0; display: none; max-width: 100%; }
   #wheel { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+  #sirens { position: absolute; inset: 0; display: none; }
+  #sirens > img { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   #clip { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: none; }
   #party { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: none; }
   #party > * { position: absolute; left: 0; top: 0; object-fit: contain; will-change: transform; }
@@ -43,15 +48,17 @@ public static class WidgetPage
 </head>
 <body>
 <img id="bounce" alt="">
+<div id="sirens"></div>
 <canvas id="wheel"></canvas>
 <iframe id="clip" allow="autoplay; fullscreen"></iframe>
 <div id="party"></div>
 <div id="alert"><div id="alertMedia"></div><div id="alertText"></div></div>
 <script>
 "use strict";
-const name = decodeURIComponent(location.pathname.split("/widget/")[1] || "");
+const id = decodeURIComponent(location.pathname.split("/widget/")[1] || "");
 const img = document.getElementById("bounce");
 const canvas = document.getElementById("wheel");
+const sirensBox = document.getElementById("sirens");
 const clipFrame = document.getElementById("clip");
 const party = document.getElementById("party");
 const alertBox = document.getElementById("alert");
@@ -77,9 +84,9 @@ let looping = false;       // a frame is coming
 // ---- the connection: everything the page draws comes from the app ----
 
 function connect() {
-  socket = new WebSocket(`ws://${location.host}/ws/${encodeURIComponent(name)}`);
+  socket = new WebSocket(`ws://${location.host}/ws/widget/${encodeURIComponent(id)}`);
   socket.onmessage = e => receive(JSON.parse(e.data));
-  socket.onclose = () => { state = null; roll = null; spin = null; winner = null; frames = []; partyFrames = []; show(); setTimeout(connect, 2000); };
+  socket.onclose = () => { state = null; roll = null; alarmStart = null; spin = null; winner = null; frames = []; partyFrames = []; show(); setTimeout(connect, 2000); };
   window.onresize = kick;
 }
 
@@ -100,7 +107,13 @@ function receive(m) {
     } else if (m.kind === "ImageParty") {
       partyFrames = [];
       addPartyFrame(m.frame);
-    } else {
+    } else if (m.kind === "MeterAlarm") {
+      alarmStart = m.alarmMs == null ? null : performance.now() - m.alarmMs;
+      if (sirensBox.dataset.src !== (m.sirenUrl || "")) {
+        sirensBox.dataset.src = m.sirenUrl || "";
+        sirensBox.replaceChildren(...(m.sirenUrl ? sirens.map(() => Object.assign(new Image(), { src: m.sirenUrl })) : []));
+      }
+    } else if (m.kind === "MicBounce") {
       level = m.level; talking = m.isTalking;
     }
     show();
@@ -131,6 +144,7 @@ function show() {
   const on = state && state.found && !state.disabled && !state.hidden;
   const bounce = on && state.kind === "MicBounce" && state.idleUrl;
   img.style.display = bounce ? "block" : "none";
+  if (!(on && state.kind === "MeterAlarm")) sirensBox.style.display = "none"; // shown by the alarm's drawing while it goes off
 
   // a clip: the player is only made for a new queued clip (states come again for other reasons, which mustn't restart
   // it; the same clip queued twice is two)
@@ -142,7 +156,7 @@ function show() {
     if (src) clipFrame.src = src; else clipFrame.removeAttribute("src");
   }
   clipFrame.style.display = clip ? "block" : "none";
-  canvas.style.display = on && (state.kind === "Wheel" || state.kind === "Plinko" || state.kind === "Dice") ? "block" : "none";
+  canvas.style.display = on && (state.kind === "Wheel" || state.kind === "Plinko" || state.kind === "Dice" || state.kind === "Meter" || state.kind === "MeterAlarm") ? "block" : "none";
   showParty(on && state.kind === "ImageParty" ? state : null);
   showAlert(on && state.kind === "Alert" ? state.alert : null);
   if (bounce) {
@@ -150,6 +164,7 @@ function show() {
     if (img.getAttribute("src") !== src) img.setAttribute("src", src);
     img.style.maxHeight = `calc(100% - ${state.height}px)`;
   }
+  report();
 }
 
 // ---- drawing: only while something moves ----
@@ -186,9 +201,33 @@ function frame(now) {
     moving = partyItems.size > 0;
   } else if (on && state.kind === "Alert" && alertShown) {
     moving = drawAlert();
+  } else if (on && state.kind === "Meter") {
+    moving = drawMeter(now, dt);
+  } else if (on && state.kind === "MeterAlarm") {
+    moving = drawAlarmPage(now);
   }
   if (moving) requestAnimationFrame(frame);
   else looping = false;
+  report();
+}
+
+// tells its canvas whether it draws anything now (an idle frame is hidden there, so it never covers a clip) and
+// whether a clip is playing (that goes in front)
+let reported = null;
+function report() {
+  const on = state && state.found && !state.disabled && !state.hidden;
+  const clip = !!(on && state.kind === "Clip" && state.clip);
+  const drawing = !!on && (clip
+    || (state.kind === "MicBounce" && !!state.idleUrl)
+    || state.kind === "Wheel" || state.kind === "Plinko" || state.kind === "Meter"
+    || (state.kind === "Dice" && roll !== null)
+    || (state.kind === "MeterAlarm" && alarmStart !== null)
+    || (state.kind === "ImageParty" && partyItems.size > 0)
+    || (state.kind === "Alert" && alertShown !== null));
+  const key = `${drawing}|${clip}`;
+  if (key === reported || parent === window) return;
+  reported = key;
+  parent.postMessage({ streamAssist: "drawing", drawing, clip }, "*");
 }
 
 // ---- alert ----
@@ -553,15 +592,53 @@ function shade(hex, k) {
 }
 const holes = document.createElement("canvas"), holesCtx = holes.getContext("2d"); // the negative dice's layer
 const dieText = (label, sides) => sides >= 9 && (label === 6 || label === 9) ? `${label}.` : `${label}`;
-const dieTextSize = text => { const n = text.replace(/\.$/, "").length; return n === 1 ? 1.25 : n === 2 ? 0.95 : 0.7; };
+const dieTextSize = text => { const n = text.replace(/^-/, "").replace(/\.$/, "").length; return (n === 1 ? 1.25 : n === 2 ? 0.95 : 0.7) * (text.startsWith("-") ? 0.8 : 1); };
+const numberedUpTo = 100; // dice with more sides have no numbers on their faces (DiceNumbers.NumberedUpTo)
 
-// one die where it is (ctx: the canvas or the negative dice's layer)
-function drawDie(ctx, { d, x, y, h: up, turn }, landed) {
+// a part die cut (in its own space: kept where v . n >= c), worked out once per die (DieCut.Apply): each face's kept
+// part, whether its number stays, the cut itself (convex dice), and the kept part's middle
+function cutOf(d, shape) {
+  if (d.cutShape) return d.cutShape;
+  const [nx, ny, nz, c] = d.cut, side = v => v[0] * nx + v[1] * ny + v[2] * nz - c;
+  const faces = [], crossings = [], all = [];
+  for (const face of shape.faces) {
+    const points = face.corners.map(i => shape.vertices[i]), kept = [];
+    for (let i = 0; i < points.length; i++) {
+      const a = points[i], b = points[(i + 1) % points.length], da = side(a), db = side(b);
+      if (da >= 0) kept.push(a);
+      if ((da >= 0) === (db >= 0)) continue;
+      const t = da / (da - db), p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+      kept.push(p); crossings.push(p);
+    }
+    if (kept.length >= 3) { faces.push({ face, points: kept, keeps: side(face.center) >= face.size * 0.5 }); all.push(...kept); }
+  }
+  const mean = list => [0, 1, 2].map(k => list.reduce((sum, v) => sum + v[k], 0) / Math.max(1, list.length));
+  let cap = null;
+  if (!shape.mesh && crossings.length >= 3) {
+    const m = mean(crossings), n = [nx, ny, nz];
+    const u0 = Math.abs(nx) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let u = cross(u0, n); const ul = Math.hypot(...u); u = u.map(v => v / ul);
+    const w = cross(n, u), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const angle = v => { const q = [v[0] - m[0], v[1] - m[1], v[2] - m[2]]; return Math.atan2(dot(q, w), dot(q, u)); };
+    cap = { points: [...crossings].sort((a, b) => angle(a) - angle(b)), normal: [-nx, -ny, -nz] };
+  }
+  return d.cutShape = { faces, cap, middle: mean(all) };
+}
+
+// one die where it is (ctx: the canvas or the negative dice's layer); alpha: a taken-away one fading in; settled: its
+// big number shows (once landed; a taken-away one's while it rests at the start)
+function drawDie(ctx, { d, x, y, h: up, turn, alpha = 1, settled }) {
   const shape = roll.shapes[d.shape];
   const r = roll.dieSize / 2 * (1 + 0.3 * up);
   const at = shape.vertices.map(v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; }); // each corner once
   const on = v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; };
-  const faceText = label => d.texts[label] ?? dieText(label, d.shape); // what a face says (only changed ones are sent)
+  const sign = d.negative ? "-" : ""; // a negative die's faces say their sign
+  const faceText = label => d.texts[label] ?? sign + dieText(label, d.shape); // what a face says (only changed ones are sent)
+  const numbered = d.shape <= numberedUpTo;
+  const cut = d.cut && !shape.glyph ? cutOf(d, shape) : null;
+  const base = ctx.globalAlpha;
+  ctx.globalAlpha = base * alpha;
 
   if (shape.glyph) {
     // a d0: just its 0 in the number colour, about as big as a coin's number, turned with its puck (which isn't drawn)
@@ -577,13 +654,13 @@ function drawDie(ctx, { d, x, y, h: up, turn }, landed) {
     // a die that isn't convex (a d0's 0, a d1's strip): its faces towards the viewer, the farthest first, so near parts
     // cover far ones; each edged in its own colour so the seams between faces don't show. Its numbers are drawn just
     // after the faces around them
-    const faces = shape.faces.map(face => ({ face, z: apply(turn, face.center)[2], n: apply(turn, face.normal) })).filter(f => f.n[2] > 1e-3);
-    const order = [...faces, ...faces.filter(f => f.face.label > 0 && f.n[2] >= 0.3).map(f => ({ ...f, one: true, z: f.z + 0.12 }))].sort((p, q) => p.z - q.z);
+    const parts = cut ? cut.faces : shape.faces.map(face => ({ face, points: null, keeps: true }));
+    const faces = parts.map(({ face, points, keeps }) => ({ face, points, keeps, z: apply(turn, face.center)[2], n: apply(turn, face.normal) })).filter(f => f.n[2] > 1e-3);
+    const order = [...faces, ...faces.filter(f => numbered && f.keeps && f.face.label > 0 && f.n[2] >= 0.3).map(f => ({ ...f, one: true, z: f.z + 0.12 }))].sort((p, q) => p.z - q.z);
     ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.02); ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    for (const { face, n, one } of order) {
+    for (const { face, n, one, points } of order) {
       if (one) {
         const text = faceText(face.label), size = face.size * r * dieTextSize(text);
-        if (size < 6) continue;
         const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
         ctx.save();
         ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
@@ -593,7 +670,7 @@ function drawDie(ctx, { d, x, y, h: up, turn }, landed) {
         continue;
       }
       ctx.beginPath();
-      face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+      (points ? points.map(on) : face.corners.map(c => at[c])).forEach(([px, py], k) => { if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
       ctx.closePath();
       ctx.fillStyle = ctx.strokeStyle = shade(d.color, 0.5 + 0.5 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
       ctx.fill(); ctx.stroke();
@@ -601,17 +678,20 @@ function drawDie(ctx, { d, x, y, h: up, turn }, landed) {
   } else {
     // the faces towards the viewer, one path per shade (a many-sided die has hundreds: drawn one by one, they lag). A
     // coin's rim is edged in its own colour, so it reads as one smooth curve
+    // (a part die's kept parts of its faces, and the cut itself)
     const shades = new Map(), labels = [];
-    for (const face of shape.faces) {
-      const n = apply(turn, face.normal);
+    const parts = cut ? [...cut.faces, ...(cut.cap ? [{ face: null, points: cut.cap.points, normal: cut.cap.normal, keeps: false }] : [])]
+      : shape.faces.map(face => ({ face, points: null, keeps: true }));
+    for (const { face, points, normal, keeps } of parts) {
+      const n = apply(turn, face ? face.normal : normal);
       if (n[2] <= 1e-3) continue;
       const level = Math.round(32 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]));
-      const key = shape.smooth && face.label === 0 ? -1 - level : level;
+      const key = face && shape.smooth && face.label === 0 ? -1 - level : level;
       if (!shades.has(key)) shades.set(key, new Path2D());
       const path = shades.get(key);
-      face.corners.forEach((c, k) => { const [px, py] = at[c]; if (k === 0) path.moveTo(px, py); else path.lineTo(px, py); });
+      (points ? points.map(on) : face.corners.map(c => at[c])).forEach(([px, py], k) => { if (k === 0) path.moveTo(px, py); else path.lineTo(px, py); });
       path.closePath();
-      if (face.label > 0 && n[2] >= 0.3) labels.push(face);
+      if (numbered && face && keeps && face.label > 0 && n[2] >= 0.3) labels.push(face);
     }
     ctx.lineJoin = "round"; ctx.lineWidth = Math.max(1, r * 0.03);
     for (const [key, path] of [...shades].sort((p, q) => p[0] - q[0])) { // the rim first, the faces' edges over it
@@ -620,12 +700,11 @@ function drawDie(ctx, { d, x, y, h: up, turn }, landed) {
       ctx.fill(path); ctx.stroke(path);
     }
 
-    // their numbers (foreshortened with them), unless too small to read
+    // their numbers (foreshortened with them), however small (dice with more sides than numberedUpTo have none)
     ctx.fillStyle = d.numberColor; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     for (const face of labels) {
       const text = faceText(face.label);
       const size = face.size * r * dieTextSize(text);
-      if (size < 6) continue;
       const [cx, cy] = on(face.center), rt = apply(turn, face.right), u = apply(turn, face.up);
       ctx.save();
       ctx.transform(rt[0], rt[1], -u[0], -u[1], cx, cy);
@@ -635,23 +714,29 @@ function drawDie(ctx, { d, x, y, h: up, turn }, landed) {
     }
   }
 
-  // landed: its number big on it (a many-sided die's faces are small; a d4's number is underneath; a decimal one's is
-  // between two)
-  if (landed && d.big) {
+  // settled: its number big on it (a many-sided die's faces are small; a d4's number is underneath; a decimal one's is
+  // between two; a part or taken-away one counts other than its face): a part one's on what's left of it
+  if (settled && d.big) {
+    const [bx, by] = cut ? on(cut.middle) : [x, y];
     ctx.font = `bold ${r * (d.bigText.length > 3 ? 0.5 : 0.75)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(d.bigText, x, y);
-    ctx.fillStyle = d.numberColor; ctx.fillText(d.bigText, x, y);
+    ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(d.bigText, bx, by);
+    ctx.fillStyle = d.numberColor; ctx.fillText(d.bigText, bx, by);
   }
+  ctx.globalAlpha = base;
 }
 
 // a complex die where it is (the same maths as Duoprism in the app): the real shape (x-y) times the imaginary one
 // (z-w), tumbled through 4D, seen in perspective along w, turned about the view's up and tipped towards the viewer;
 // drawn as its edges (one path per colour and depth band, far ones faint), the faces each part landed on filled in once
-// it has, each edge's number at its face, and its number big once it's landed
+// it has, each edge's number at its face, and its number big once it's landed; a part one (share) keeps that much of
+// its drawn width, from the left (cut on screen, after the projection)
 const duoprism = { distance: 2.8, pitch: 0.45, scale: 0.75, offset: 0.45, planes: [[0, 2], [0, 3], [1, 2], [1, 3]], bands: 6 };
-function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t }, landed) {
-  const c = d.complex, p = c.real.corners.length, q = c.imaginary.corners.length, tau = Math.PI * 2, base = ctx.globalAlpha;
+function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t, alpha: fade = 1, settled }) {
+  const c = d.complex, p = c.real.corners.length, q = c.imaginary.corners.length, tau = Math.PI * 2, outer = ctx.globalAlpha;
+  ctx.globalAlpha = outer * fade;
+  const base = ctx.globalAlpha;
+  if (d.reversed) t = roll.lengthMs - t; // a taken-away one's own time runs backward
   const turned = ([x, y], a) => [Math.cos(a) * x - Math.sin(a) * y, Math.sin(a) * x + Math.cos(a) * y];
   const middle = (part, e) => { const a = part.corners[e], b = part.corners[(e + 1) % part.corners.length]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
   const r = roll.dieSize / 2 * (1 + 0.3 * up), unit = r * duoprism.scale;
@@ -671,6 +756,10 @@ function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t }, la
   let lo = Infinity, hi = -Infinity;
   for (const s of corners) { lo = Math.min(lo, s.depth); hi = Math.max(hi, s.depth); }
   const depthOf = z => (z - lo) / Math.max(1e-6, hi - lo); // 0 farthest, 1 nearest
+  let left = Infinity, right = -Infinity;
+  for (const s of corners) { left = Math.min(left, s.X); right = Math.max(right, s.X); }
+  const share = d.share ?? 1, cutAt = left + (right - left) * share;
+  if (share < 1) { ctx.save(); ctx.beginPath(); ctx.rect(left - r, y - r * 3, cutAt - left + r, r * 6); ctx.clip(); }
 
   // the faces each part landed on: a real face is the imaginary polygon at both ends of its edge, and the other way round
   const fill = (points, color) => {
@@ -679,9 +768,9 @@ function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t }, la
     ctx.closePath(); ctx.fillStyle = color; ctx.fill();
   };
   ctx.globalAlpha = base * 0.28;
-  if (landed || t >= c.real.settleMs)
+  if (t >= c.real.settleMs)
     for (const j of [c.real.landed, c.real.landed + 1]) fill([...Array(q).keys()].map(k => corner(j, k)), d.color);
-  if (landed || t >= c.imaginary.settleMs)
+  if (t >= c.imaginary.settleMs)
     for (const k of [c.imaginary.landed, c.imaginary.landed + 1]) fill([...Array(p).keys()].map(j => corner(j, k)), c.color);
 
   // its edges: the real polygon's in its colour, the imaginary one's in theirs
@@ -718,12 +807,15 @@ function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t }, la
     ctx.fillStyle = d.numberColor; ctx.fillText(text, s.X, s.Y);
   }
   ctx.globalAlpha = base;
+  if (share < 1) ctx.restore();
 
-  if (landed && d.big) {
+  if (settled && d.big) {
+    if (share < 1) x = (left + cutAt) / 2; // on what's left of it
     ctx.font = `bold ${r * (d.bigText.length > 3 ? 0.5 : 0.75)}px "Segoe UI", system-ui, sans-serif`;
     ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(d.bigText, x, y);
     ctx.fillStyle = d.numberColor; ctx.fillText(d.bigText, x, y);
   }
+  ctx.globalAlpha = outer;
 }
 
 // draws the roll where it is now; gives whether it still moves (false once it's faded out, or while paused)
@@ -750,25 +842,29 @@ function drawDice(now) {
 
   // each die where it is: between its two path samples (x, y, height, then its turn as a quaternion w, x, y, z; a
   // complex die's: its real polygon's turn, its imaginary one's, how far through its tumble)
+  // a taken-away die (its path already backward) fades in, and shows its number big while it rests at the start
+  // (DiceMotion.AlphaAt / IsSettledAt)
+  const fadeMs = Math.min(400, roll.lengthMs * 0.15), restMs = roll.lengthMs * 0.25;
   const dice = roll.dice.map(d => {
     const count = d.path.length / 7;
     const at = Math.max(0, Math.min(count - 1, t / roll.sampleMs));
     const i = Math.min(Math.floor(at), Math.max(0, count - 2)), f = count < 2 ? 0 : at - i;
     const p = k => count < 2 ? d.path[k] : d.path[i * 7 + k] + (d.path[(i + 1) * 7 + k] - d.path[i * 7 + k]) * f;
-    return d.complex ? { d, x: p(0), y: p(1), h: p(2), tumble: [p(3), p(4), p(5)], t }
-      : { d, x: p(0), y: p(1), h: p(2), turn: quatMatrix([p(3), p(4), p(5), p(6)]) };
+    const alpha = d.reversed ? Math.max(0, Math.min(1, t / fadeMs)) : 1, settled = d.reversed ? t <= restMs : landed;
+    return d.complex ? { d, x: p(0), y: p(1), h: p(2), tumble: [p(3), p(4), p(5)], t, alpha, settled }
+      : { d, x: p(0), y: p(1), h: p(2), turn: quatMatrix([p(3), p(4), p(5), p(6)]), alpha, settled };
   }).sort((a, b) => a.h - b.h);
 
   // the dice, then the negative ones on their own layer, laid over them so that where one covers a normal die both
   // cancel out (the background shows through), like waves
-  for (const die of dice) if (!die.d.negative) (die.d.complex ? drawComplex : drawDie)(ctx, die, landed);
+  for (const die of dice) if (!die.d.negative) (die.d.complex ? drawComplex : drawDie)(ctx, die);
   if (dice.some(die => die.d.negative)) {
     if (holes.width !== canvas.width || holes.height !== canvas.height) { holes.width = canvas.width; holes.height = canvas.height; }
     holesCtx.setTransform(1, 0, 0, 1, 0, 0);
     holesCtx.clearRect(0, 0, holes.width, holes.height);
     holesCtx.setTransform(ctx.getTransform());
     holesCtx.globalAlpha = 1;
-    for (const die of dice) if (die.d.negative) drawDie(holesCtx, die, landed);
+    for (const die of dice) if (die.d.negative) drawDie(holesCtx, die);
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = "xor";
@@ -789,6 +885,244 @@ function drawDice(now) {
     ctx.fillText(text, bw / 2, top + boxH / 2 + size * 0.04);
   }
   return roll.frozen == null;
+}
+
+// ---- meter ----
+
+let meterFill = 0;     // meter: where its fill is now (0..1), pulled to the app's level
+let meterSpeed = 0;    // how fast it's moving (fill a second)
+let meterDrop = 1;     // how far it has slid down out of the page (0: in place, 1: gone), it hides while empty
+let alarmStart = null; // meter alarm: when it started (performance.now() time), its flashes keep time with the app's sound
+
+// the canvas at the page's size (sharp at the screen's pixel ratio), cleared; gives the page's size
+function sizeCanvas() {
+  const ratio = window.devicePixelRatio || 1;
+  const w = window.innerWidth, h = window.innerHeight;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+    canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  }
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { w, h };
+}
+
+// the gauge, its 200x480 layout fitted to the page (the tube's middle at 129, 240, its title to its left)
+const meterW = 200, meterH = 480, gaugeX = 129, gaugeY = 240;
+
+function drawMeter(now, dt) {
+  const { w, h } = sizeCanvas();
+  const k = Math.min(w / meterW, h / meterH);
+  const oy = (h - meterH * k) / 2;
+  ctx.translate((w - meterW * k) / 2, oy);
+  ctx.scale(k, k);
+
+  const target = state.steps > 0 ? Math.min(1, state.level / state.steps) : 0;
+  stepFill(target, dt / 1000);
+  const hide = state.level <= 0 && meterFill === 0 ? 1 : 0;
+  meterDrop += (hide ? 1 : -1) * dt / 1000; // drifts at a steady pace (a second), eased at both ends below
+  meterDrop = Math.min(1, Math.max(0, meterDrop));
+
+  const full = state.steps > 0 && state.level >= state.steps;
+  const bottom = meterH + oy / k; // the page's bottom, in the layout
+  if (meterDrop < 1) drawGauge(Math.min(1, Math.max(0, meterFill)), meterDrop, full, now, bottom);
+  return meterFill !== target || (meterDrop !== hide) || full;
+}
+
+// the fill is pulled to the level like a gauge's needle on a spring (a PD controller): it speeds up, then slows into
+// place, overshooting a touch and settling; no faster than a full meter in a second and a bit. Stepped in small slices so
+// a slow frame doesn't throw it
+function stepFill(target, seconds) {
+  const w = 2 * Math.PI * 0.8, damping = 0.72, maxSpeed = 0.85;
+  for (let left = seconds; left > 0; left -= 0.005) {
+    const h = Math.min(0.005, left);
+    const pull = w * w * (target - meterFill) - 2 * damping * w * meterSpeed;
+    meterSpeed = Math.max(-maxSpeed, Math.min(maxSpeed, meterSpeed + pull * h));
+    meterFill += meterSpeed * h;
+  }
+  if (Math.abs(target - meterFill) < 0.0005 && Math.abs(meterSpeed) < 0.005) { meterFill = target; meterSpeed = 0; }
+}
+
+// the gauge: a white tube with a black edge, the red fill, its notches (one per step) across the inside,
+// and its title down the left side. Full, it shakes and glows. Dropping, it slides down past the page's bottom
+function drawGauge(fill, drop, full, now, bottom) {
+  const W = 58, H = 360;
+  const eased = drop * drop * (3 - 2 * drop);
+  const away = Math.max(0, bottom - (gaugeY - H / 2)) + 60; // far enough down that none of it shows
+  ctx.save();
+  ctx.translate(gaugeX, gaugeY + eased * away);
+  if (full) {
+    ctx.translate(Math.sin(now * 0.091) * 3 + Math.sin(now * 0.137) * 2, Math.sin(now * 0.113) * 2.5 + Math.sin(now * 0.071) * 1.5);
+    ctx.rotate((Math.sin(now * 0.083) * 1.6 + Math.sin(now * 0.059)) * Math.PI / 180);
+  }
+  const left = -W / 2, top = -H / 2, r = 10;
+
+  // the title, reading upwards along the left side
+  ctx.save();
+  ctx.rotate(-Math.PI / 2);
+  ctx.font = `54px "${state.titleFont}", "Old English Text MT", serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  const title = state.title, maxW = H + 20;
+  const tw = ctx.measureText(title).width;
+  if (tw > maxW) ctx.font = `${54 * maxW / tw}px "${state.titleFont}", "Old English Text MT", serif`;
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 7; ctx.strokeStyle = "#000"; ctx.strokeText(title, 0, left - 34);
+  ctx.fillStyle = state.color; ctx.fillText(title, 0, left - 34);
+  ctx.restore();
+
+  // the tube: glass, the fill, a shine, then its edge
+  if (full) { ctx.shadowColor = state.color; ctx.shadowBlur = 30 + 20 * Math.sin(now / 500 * Math.PI); }
+  ctx.beginPath(); ctx.roundRect(left, top, W, H, r);
+  ctx.fillStyle = "rgba(12,12,12,0.6)"; ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.save();
+  ctx.clip();
+  const fh = H * fill;
+  if (fh > 0) {
+    const g = ctx.createLinearGradient(0, H / 2, 0, -H / 2);
+    g.addColorStop(0, shade(state.color, 0.45)); g.addColorStop(1, shade(state.color, 1.15));
+    ctx.fillStyle = g; ctx.fillRect(left, H / 2 - fh, W, fh);
+    ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.fillRect(left, H / 2 - fh, W, 3);
+  }
+  for (let i = 1; i < state.steps; i++) { // the steps across the inside, like a thermometer's
+    const y = H / 2 - H * i / state.steps;
+    ctx.fillStyle = "rgba(255,255,255,0.55)"; ctx.fillRect(left, y - 1.5, W * 0.4, 3);
+  }
+  const shine = ctx.createLinearGradient(left, 0, left + W, 0);
+  shine.addColorStop(0, "rgba(255,255,255,0)"); shine.addColorStop(0.18, "rgba(255,255,255,0.28)");
+  shine.addColorStop(0.32, "rgba(255,255,255,0)"); shine.addColorStop(1, "rgba(0,0,0,0.2)");
+  ctx.fillStyle = shine; ctx.fillRect(left, top, W, H);
+  ctx.restore();
+  ctx.beginPath(); ctx.roundRect(left, top, W, H, r);
+  ctx.lineWidth = 14; ctx.strokeStyle = "#000"; ctx.stroke();
+  ctx.lineWidth = 7; ctx.strokeStyle = "#fff"; ctx.stroke();
+  ctx.restore();
+}
+
+// ---- meter alarm ----
+
+// laid out in its box; while it goes off, the sirens (behind) and the text (on half a second, off half a second, from
+// when the app started the sound). Gives whether it's going
+function drawAlarmPage(now) {
+  const { w, h } = sizeCanvas();
+  alarmLayout(w, h);
+  const full = alarmStart != null;
+  showSirenImages(full);
+  if (!full) return false;
+  if (!sirenReady()) drawBeams(now); // an image brings its own light
+  drawAlarm(now - alarmStart, now, w, h);
+  return true;
+}
+
+// where the two sirens stand and how they lean, and how big they are (k: 1 is a 400 tall siren), for a w x h box: as
+// tall as the box allows (a fifth of a wide one's width at most), one at each end, in the middle top to bottom. The same
+// sums as the app's preview (MeterAlarmPreview)
+const sirens = [{ x: 0, y: 0, lean: -14, turn: 0 }, { x: 0, y: 0, lean: 14, turn: Math.PI }];
+let sirenK = 1, sirenSpace = 0;
+function alarmLayout(w, h) {
+  const tall = Math.min(h * 0.85, w * 0.22);
+  sirenK = tall / 400;
+  sirenSpace = tall * 0.95; // what each end's siren takes, leaning
+  sirens[0].x = tall * 0.475; sirens[1].x = w - tall * 0.475;
+  sirens[0].y = sirens[1].y = h / 2 + tall / 2 - 16 * sirenK;
+}
+const sirenScale = 1.6; // a drawn siren's, at sirenK 1
+
+// the sirens' beams, swinging round (behind everything)
+function drawBeams(now) {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const s of sirens) {
+    const a = now / 1000 * Math.PI * 2 * 1.2 + s.turn;
+    const cx = s.x, cy = s.y - 62 * sirenScale * sirenK;
+    for (const side of [0, Math.PI]) {
+      const dir = a + side, spread = 0.3, len = 3.75 * 400 * sirenK;
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, len);
+      g.addColorStop(0, "rgba(255,60,40,0.55)"); g.addColorStop(0.5, "rgba(255,30,20,0.18)"); g.addColorStop(1, "rgba(255,0,0,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, len, dir - spread, dir + spread); ctx.closePath(); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// the alarm: the sirens (always there while it's going) and the text (on half a second, off half a second), as big as
+// fits between the sirens (at most 45% of the box's height), in the middle
+function drawAlarm(t, now, w, h) {
+  if (!sirenReady()) for (const s of sirens) drawSiren(s, now);
+  if (Math.floor(t / 500) % 2 !== 0) return;
+  const pop = 1 + 0.08 * Math.exp(-(t % 1000) / 70);
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(-4 * Math.PI / 180);
+  ctx.scale(pop, pop);
+  const room = Math.max(w - 2 * sirenSpace, w * 0.45);
+  let size = h * 0.45;
+  ctx.font = `${size}px Impact, "Arial Black", sans-serif`;
+  const tw = ctx.measureText(state.alertText).width;
+  if (tw > room) { size *= room / tw; ctx.font = `${size}px Impact, "Arial Black", sans-serif`; }
+  const f = size / 240; // its outlines and colours were made for 240px
+  ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+  ctx.lineWidth = 34 * f; ctx.strokeStyle = "#000"; ctx.strokeText(state.alertText, 0, 0);
+  ctx.lineWidth = 12 * f; ctx.strokeStyle = "#fff"; ctx.strokeText(state.alertText, 0, 0);
+  const g = ctx.createLinearGradient(0, -110 * f, 0, 110 * f);
+  g.addColorStop(0, shade(state.color, 1.35)); g.addColorStop(0.55, state.color); g.addColorStop(1, shade(state.color, 0.55));
+  ctx.fillStyle = g; ctx.fillText(state.alertText, 0, 0);
+  ctx.restore();
+}
+
+// the siren images (if it has one) are elements under the canvas, not drawn on it: a canvas only ever gets an animated
+// image's first frame from an image that isn't in the page, so in OBS they'd stand still
+const sirenReady = () => sirensBox.firstChild && sirensBox.firstChild.complete && sirensBox.firstChild.naturalWidth > 0;
+
+// each one standing where a drawn siren would, as tall as alarmLayout says (its bottom middle on the spot, leaning the
+// same way)
+function showSirenImages(full) {
+  const shown = full && sirenReady();
+  sirensBox.style.display = shown ? "block" : "none";
+  if (!shown) return;
+  [...sirensBox.children].forEach((img, i) => {
+    const s = sirens[i], h = 400 * sirenK, w = h * img.naturalWidth / img.naturalHeight;
+    img.style.width = `${w}px`; img.style.height = `${h}px`;
+    img.style.transform = `translate(${s.x}px, ${s.y + 16 * sirenK}px) rotate(${s.lean}deg) translate(${-w / 2}px, ${-h}px)`;
+  });
+}
+
+// a siren light: a dark base, a red glass dome lit by the lamp turning inside it
+function drawSiren(s, now) {
+  const a = now / 1000 * Math.PI * 2 * 1.2 + s.turn;
+  ctx.save();
+  ctx.translate(s.x, s.y);
+  ctx.rotate(s.lean * Math.PI / 180);
+  ctx.scale(sirenScale * sirenK, sirenScale * sirenK);
+  ctx.lineJoin = "round";
+
+  // the dome
+  ctx.beginPath(); ctx.moveTo(-50, -14); ctx.lineTo(-50, -60); ctx.arc(0, -60, 50, Math.PI, 0); ctx.lineTo(50, -14); ctx.closePath();
+  const facing = Math.cos(a); // 1: the lamp faces us
+  const glass = ctx.createRadialGradient(Math.sin(a) * 30, -62, 4, 0, -62, 80);
+  glass.addColorStop(0, `rgba(255,${200 + 55 * Math.max(0, facing)},${170 + 85 * Math.max(0, facing)},1)`);
+  glass.addColorStop(0.35, `rgb(${200 + 55 * Math.max(0, facing)},20,20)`);
+  glass.addColorStop(1, "rgb(110,0,0)");
+  ctx.fillStyle = glass; ctx.fill();
+  ctx.lineWidth = 6; ctx.strokeStyle = "#000"; ctx.stroke();
+  ctx.fillStyle = "rgba(255,255,255,0.45)";
+  ctx.beginPath(); ctx.ellipse(-24, -76, 8, 22, 0.3, 0, Math.PI * 2); ctx.fill(); // its shine
+
+  // the base
+  ctx.beginPath(); ctx.roundRect(-66, -18, 132, 34, 8);
+  const base = ctx.createLinearGradient(0, -18, 0, 16);
+  base.addColorStop(0, "#5a5a5a"); base.addColorStop(1, "#1c1c1c");
+  ctx.fillStyle = base; ctx.fill();
+  ctx.lineWidth = 6; ctx.strokeStyle = "#000"; ctx.stroke();
+
+  // its glow while the lamp faces us
+  if (facing > 0) {
+    ctx.globalCompositeOperation = "lighter";
+    const glow = ctx.createRadialGradient(0, -62, 0, 0, -62, 140);
+    glow.addColorStop(0, `rgba(255,80,60,${0.7 * facing})`); glow.addColorStop(1, "rgba(255,0,0,0)");
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(0, -62, 140, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
 }
 
 // black or white, whichever reads better on the colour

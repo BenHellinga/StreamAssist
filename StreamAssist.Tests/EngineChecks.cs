@@ -112,6 +112,8 @@ internal static partial class EngineChecks
         DiceModels();
         ClipModels();
         AlertModels();
+        MeterModels();
+        UndoChecks();
         await ImagePartyModels();
         await WidgetBlockChecks();
         await WidgetApiChecks();
