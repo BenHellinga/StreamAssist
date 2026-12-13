@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace StreamAssist.Scripting;
@@ -333,6 +334,11 @@ public sealed record PlinkoResult(RunOutcome Outcome, IReadOnlyList<string> Buck
 
 
 
+/// <summary>Whether a die always counts, or its set is rolled twice and only the highest or lowest total does (advantage, disadvantage).</summary>
+public enum DiceKeep { All, Highest, Lowest }
+
+
+
 /// <summary>
 /// One die: how many sides (up to <see cref="MaxSides"/> either way, each a real face of its shape: a d0 is a 0 that slides
 /// about and always rolls 0, a d1 a Möbius strip that always rolls 1, a coin, a prism, the usual d4-d20, d10-style dice up
@@ -348,15 +354,28 @@ public sealed record PlinkoResult(RunOutcome Outcome, IReadOnlyList<string> Buck
 /// one); complex dice only bump into each other.
 /// </para>
 /// <para>
-/// Portion is how much of a die it is (-1 to 1): 1 a whole one; a part (0.5) is a whole die to the physics, drawn with
-/// the rest cut away, and counts that share of its number (half a d6 rolling 4 counts 2); negative, it's taken away: it
+/// Portion is how much of a die it is (-1 to 1): 1 a whole one; a part (0.5) is a die cut at random, thrown as
+/// what's left of it, and counts that share of the numbers showing from above, each as much as it shows (half a d6 showing
+/// as much of a 2 as of a 5 counts 1.75; with only its cut showing, the number it's lying on); negative, it's taken away: it
 /// fades in where it lands and is thrown backward off the board, counting minus its number (taken-away dice roll on
 /// their own, passing through the others; a negative-sided one still cancels out where it covers a normal one); 0 rolls
 /// nothing and counts 0 (it keeps "0d6" in the widget's dice). A part complex die is cut on screen instead: it keeps
-/// that share of its drawn width, from the left.
+/// that share of its drawn width.
+/// </para>
+/// <para>
+/// Keep and Set are advantage and disadvantage, easiest made with <see cref="Parse"/>("adv(d20)"): the same dice twice in
+/// a row, first with Set 0 then with Set 1, all with the same Keep. Both are thrown; only the set with the highest (or
+/// lowest) total counts, the other fades. Not for complex dice (they have no highest).
+/// </para>
+/// <para>
+/// Rule is what happens once they've landed (<see cref="DieRule"/>: "kh3", "!", "r1"...); rerolls and extra dice are thrown
+/// in after the rest have landed, up to <see cref="MaxExtraThrows"/> times. Dice in a row with the same Rule are kept or
+/// dropped together; IsFirst starts another such set. IsNumber isn't a die at all: its Sides is added to the total
+/// (<see cref="Number"/>(5)).
 /// </para>
 /// </summary>
-public sealed record Die(double Sides, string Color = "", string NumberColor = "", int Places = 0, double Imaginary = 0, int ImaginaryPlaces = 0, double Portion = 1)
+public sealed record Die(double Sides, string Color = "", string NumberColor = "", int Places = 0, double Imaginary = 0, int ImaginaryPlaces = 0, double Portion = 1,
+    DiceKeep Keep = DiceKeep.All, int Set = 0, string Rule = "", bool IsFirst = false, bool IsNumber = false)
 {
     /// <summary>The most sides a die can have (either way).</summary>
     public const int MaxSides = 1000;
@@ -373,6 +392,18 @@ public sealed record Die(double Sides, string Color = "", string NumberColor = "
     /// <summary>The most complex dice in one roll.</summary>
     public const int MaxComplexDice = 10;
 
+    /// <summary>How many times more dice are thrown in for rerolls and exploding ones, after which they're left as they are.</summary>
+    public const int MaxExtraThrows = 5;
+
+    /// <summary>The most a plain number in a roll can be (either way).</summary>
+    public const double MaxNumber = 1_000_000;
+
+    /// <summary>Whether there's a die to throw (not a 0d one or a plain number).</summary>
+    public bool IsThrown => Portion != 0 && !IsNumber;
+
+    /// <summary>A plain number added to the total, e.g. <c>[20, Die.Number(5)]</c> for "d20+5".</summary>
+    public static Die Number(double value) => new(value, IsNumber: true);
+
     /// <summary>Whether it's a complex die (it has an imaginary part).</summary>
     public bool IsComplex => Imaginary != 0;
 
@@ -382,50 +413,126 @@ public sealed record Die(double Sides, string Color = "", string NumberColor = "
     /// <summary>
     /// Dice from notation like "4d6 2d20", "d8, 3d10", "1d-6" (negative), "2d5.5" (decimal; the count is 1 when left
     /// out), "2d(6+4i)" (complex: "d(5.5-4i)", "d(-6+4.5i)", "d(-10-10i)"), "1.5d6" (a whole d6 and half of one), "-2d6"
-    /// (two taken away) or "0d6" (none), with the widget's colours. Anything else, or too many dice or sides, throws a
+    /// (two taken away) or "0d6" (none), with the widget's colours. "5(0.5d6 0.5d10)" is those dice five times over
+    /// ("-(2d6)": taken away), "adv(d20)" and "dis(d20)" (or "adv d20") roll what's inside twice and count the higher or
+    /// lower total; they go inside each other, except adv and dis. "d20+5" and
+    /// "2d6-1" add a plain number, "d%" is a d100. After dice, or a group of plain ones, what they do once they've landed
+    /// (<see cref="DieRule"/>): "4d6kh3", "(d8 d10)kh1", "3d6!", "2d6r1", "5d10>=8". Anything else, or too many dice or sides, throws a
     /// <see cref="StreamAssistException"/> saying what's wrong.
     /// </summary>
     public static IReadOnlyList<Die> Parse(string notation)
     {
-        var dice = new List<Die>();
-        var (rolled, complex) = (0, 0);
-        foreach (var part in Parts(notation))
-        {
-            var at = part.IndexOfAny(['d', 'D']);
-            var count = 1.0;
-            var countPlaces = 0;
-            if (at > 0 && part[..at] == "-") count = -1;
-            else if (at < 0 || (at > 0 && !TryNumber(part[..at], out count, out countPlaces)) || double.IsNaN(count) || double.IsInfinity(count))
-                throw new StreamAssistException($"'{part}' isn't dice like 2d6");
-            if (countPlaces > MaxPlaces) throw new StreamAssistException($"'{part}': a count has up to {MaxPlaces} decimal places");
-            var text = part[(at + 1)..];
-            double sides, imaginary = 0;
-            int places, imaginaryPlaces = 0;
-            if (text.StartsWith('('))
-            {
-                // complex: (real ± imaginary i)
-                var sign = text.Length > 2 ? text.IndexOfAny(['+', '-'], 2) : -1;
-                if (!text.EndsWith("i)", StringComparison.OrdinalIgnoreCase) || sign < 0
-                    || !TryNumber(text[1..sign], out sides, out places) || !TryNumber(text[sign..^2], out imaginary, out imaginaryPlaces))
-                    throw new StreamAssistException($"'{part}' isn't a complex die like d(6+4i)");
-                if (imaginary == 0) throw new StreamAssistException($"'{part}': each part of a complex die has at least 1 side");
-            }
-            else if (!TryNumber(text, out sides, out places))
-                throw new StreamAssistException($"'{part}' isn't dice like 2d6");
-            var whole = Math.Floor(Math.Abs(count));
-            var share = Math.Round(Math.Abs(count) - whole, MaxPlaces);
-            var direction = Math.Sign(count);
-            if (whole + (share > 0 ? 1 : 0) + rolled > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
-            if (Problem(sides, places, imaginary, imaginaryPlaces) is { Length: > 0 } problem) throw new StreamAssistException($"'{part}': {problem}");
-            Die Made(double portion) => new(sides, Places: places, Imaginary: imaginary, ImaginaryPlaces: imaginaryPlaces, Portion: portion);
-            for (var i = 0; i < whole; i++) dice.Add(Made(direction));
-            if (share > 0) dice.Add(Made(direction * share));
-            if (count == 0) dice.Add(Made(0));
-            var thrown = (int)whole + (share > 0 ? 1 : 0);
-            rolled += thrown;
-            if (imaginary != 0 && (complex += thrown) > MaxComplexDice) throw new StreamAssistException($"more than {MaxComplexDice} complex dice");
-        }
+        var dice = Read(notation, 0);
         return dice.Count > 0 ? dice : throw new StreamAssistException("no dice given");
+    }
+
+    private const int MaxDepth = 10; // brackets inside brackets
+
+    // a group: how many times, adv or dis, what's in its brackets and what its dice do
+    private static readonly System.Text.RegularExpressions.Regex Group = new(@"^(-?[\d.]*)(advantage|adv|disadvantage|dis)?\((.*)\)([^()]*)$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // one kind of die: how many, its sides (%: 100) or a complex die's, and what it does
+    private static readonly System.Text.RegularExpressions.Regex Kind = new(@"^(-?[\d.]*)d(%|-?[\d.]+|\([^()]*\))(.*)$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // the dice in notation, or in a group's brackets
+    private static List<Die> Read(string notation, int depth)
+    {
+        if (depth > MaxDepth) throw new StreamAssistException($"brackets go up to {MaxDepth} deep");
+        var dice = new List<Die>();
+        var parts = Parts(notation);
+        for (var p = 0; p < parts.Count; p++)
+        {
+            var (part, signed) = parts[p];
+            if ((signed || (p + 1 < parts.Count && parts[p + 1].Signed)) && TryNumber(part, out var number, out var numberPlaces)) // "d20+5"; not "4 d6"
+            {
+                if (!(Math.Abs(number) <= MaxNumber) || numberPlaces > MaxPlaces) throw new StreamAssistException($"'{part}': a number is up to {MaxNumber:0} with {MaxPlaces} decimal places");
+                dice.Add(Number(number));
+                if (dice.Count > MaxDice * 2) throw new StreamAssistException($"more than {MaxDice} dice");
+                continue;
+            }
+            if (part.TrimStart('-').ToLowerInvariant() is "adv" or "advantage" or "dis" or "disadvantage") // "adv d20"
+            {
+                if (++p == parts.Count) throw new StreamAssistException($"'{part}' needs dice after it");
+                part = $"{part}({parts[p].Text})";
+            }
+            dice.AddRange(Group.Match(part) is { Success: true } group ? Repeated(part, group.Groups[1].Value, group.Groups[2].Value.ToLowerInvariant(), group.Groups[3].Value, group.Groups[4].Value, depth) : Term(part));
+            if (dice.Count(d => d.IsThrown) > MaxDice || dice.Count > MaxDice * 2) throw new StreamAssistException($"more than {MaxDice} dice");
+            if (dice.Count(d => d.IsComplex && d.IsThrown) > MaxComplexDice) throw new StreamAssistException($"more than {MaxComplexDice} complex dice");
+        }
+        return dice;
+    }
+
+    // a group's dice, as many times as it says (negative: taken away); adv and dis: twice each time, the better or worse set kept
+    private static IEnumerable<Die> Repeated(string part, string times, string keep, string inside, string rule, int depth)
+    {
+        double count = times switch { "" => 1, "-" => -1, _ => TryNumber(times, out var read, out _) ? read : 0 };
+        if (count == 0 || count != Math.Floor(count)) throw new StreamAssistException($"'{part}': a group is rolled a whole number of times");
+        if (Math.Abs(count) > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
+        var dice = Read(inside, depth + 1);
+        if (dice.Count == 0) throw new StreamAssistException($"'{part}' has no dice in it");
+        if (rule != "")
+        {
+            if (keep != "" || dice.Any(d => d.IsNumber || d.Rule != "" || d.Keep != DiceKeep.All)) throw new StreamAssistException($"'{part}': only plain dice in brackets can have something after them");
+            foreach (var die in dice)
+                if (DieRule.Problem(rule, die.Sides, die.IsComplex) is { Length: > 0 } bad) throw new StreamAssistException($"'{part}': {bad}");
+            dice = With(dice, DieRule.Parse(rule)!);
+        }
+        if (keep != "")
+        {
+            if (dice.Any(d => d.Keep != DiceKeep.All)) throw new StreamAssistException($"'{part}': adv and dis can't go inside each other");
+            if (dice.Any(d => d.IsComplex)) throw new StreamAssistException($"'{part}': complex dice have no highest or lowest");
+            var which = keep.StartsWith('a') ? DiceKeep.Highest : DiceKeep.Lowest;
+            dice = [.. dice.Select(d => d with { Keep = which, Set = 0 }), .. dice.Select(d => d with { Keep = which, Set = 1 })];
+        }
+        if (count < 0) // taking away the highest is the lowest of what's taken away
+            dice = [.. dice.Select(d => d with { Sides = d.IsNumber ? -d.Sides : d.Sides, Portion = d.IsNumber ? 1 : -d.Portion, Keep = d.Keep switch { DiceKeep.Highest => DiceKeep.Lowest, DiceKeep.Lowest => DiceKeep.Highest, _ => DiceKeep.All } })];
+        if (Math.Abs(count) * dice.Count > MaxDice * 2) throw new StreamAssistException($"more than {MaxDice} dice");
+        return Enumerable.Repeat(dice, (int)Math.Abs(count)).SelectMany(d => d);
+    }
+
+    // dice doing that once they've landed, kept or dropped as one set
+    private static List<Die> With(List<Die> dice, DieRule rule) =>
+        [.. dice.Select((d, i) => d with { Rule = rule.ToString(), IsFirst = i == 0 && rule.Pick != DicePick.All })];
+
+    // one kind of die, e.g. "2d6"
+    private static List<Die> Term(string part)
+    {
+        var dice = new List<Die>();
+        var match = Kind.Match(part);
+        var (times, text, rule) = (match.Groups[1].Value, match.Groups[2].Value, match.Groups[3].Value);
+        var count = 1.0;
+        var countPlaces = 0;
+        if (times == "-") count = -1;
+        else if (!match.Success || (times != "" && !TryNumber(times, out count, out countPlaces)) || double.IsInfinity(count))
+            throw new StreamAssistException($"'{part}' isn't dice like 2d6");
+        if (countPlaces > MaxPlaces) throw new StreamAssistException($"'{part}': a count has up to {MaxPlaces} decimal places");
+        if (text == "%") text = "100";
+        double sides, imaginary = 0;
+        int places, imaginaryPlaces = 0;
+        if (text.StartsWith('('))
+        {
+            // complex: (real ± imaginary i)
+            var sign = text.Length > 2 ? text.IndexOfAny(['+', '-'], 2) : -1;
+            if (!text.EndsWith("i)", StringComparison.OrdinalIgnoreCase) || sign < 0
+                || !TryNumber(text[1..sign], out sides, out places) || !TryNumber(text[sign..^2], out imaginary, out imaginaryPlaces))
+                throw new StreamAssistException($"'{part}' isn't a complex die like d(6+4i)");
+            if (imaginary == 0) throw new StreamAssistException($"'{part}': each part of a complex die has at least 1 side");
+        }
+        else if (!TryNumber(text, out sides, out places))
+            throw new StreamAssistException($"'{part}' isn't dice like 2d6");
+        var whole = Math.Floor(Math.Abs(count));
+        var share = Math.Round(Math.Abs(count) - whole, MaxPlaces);
+        var direction = Math.Sign(count);
+        if (whole + (share > 0 ? 1 : 0) > MaxDice) throw new StreamAssistException($"more than {MaxDice} dice");
+        if (Problem(sides, places, imaginary, imaginaryPlaces) is { Length: > 0 } problem) throw new StreamAssistException($"'{part}': {problem}");
+        if (DieRule.Problem(rule, sides, imaginary != 0) is { Length: > 0 } wrong) throw new StreamAssistException($"'{part}': {wrong}");
+        Die Made(double portion) => new(sides, Places: places, Imaginary: imaginary, ImaginaryPlaces: imaginaryPlaces, Portion: portion);
+        for (var i = 0; i < whole; i++) dice.Add(Made(direction));
+        if (share > 0) dice.Add(Made(direction * share));
+        if (count == 0) dice.Add(Made(0));
+        return rule == "" ? dice : With(dice, DieRule.Parse(rule)!);
     }
 
     /// <summary>
@@ -455,22 +562,37 @@ public sealed record Die(double Sides, string Color = "", string NumberColor = "
             System.Globalization.CultureInfo.InvariantCulture, out value);
     }
 
-    // notation split at spaces, commas and pluses, except inside brackets (a complex die's)
-    private static List<string> Parts(string notation)
+    // notation split at spaces, commas, pluses and minuses, except inside brackets (a complex die's, a group's); a minus
+    // stays with what's after it, and a die's own (1d-6) or a test's isn't one. Signed: a plus or minus is before it
+    private static List<(string Text, bool Signed)> Parts(string notation)
     {
-        var parts = new List<string>();
-        var (start, depth) = (0, 0);
-        for (var i = 0; i <= notation.Length; i++)
+        var parts = new List<(string, bool)>();
+        var text = new System.Text.StringBuilder();
+        var (signed, depth) = (false, 0);
+        void End(bool next)
         {
-            var c = i < notation.Length ? notation[i] : ' ';
+            if (text.Length > 0) parts.Add((text.ToString(), signed));
+            signed = next || (signed && text.Length == 0); // "d20 + 5"
+            text.Clear();
+        }
+        foreach (var c in notation)
+        {
+            if (depth == 0 && (c is ',' || char.IsWhiteSpace(c)))
+            {
+                if (text.ToString() != "-") End(false); // "d20 - 5"
+                continue;
+            }
+            if (depth == 0 && c == '+')
+            {
+                End(true);
+                continue;
+            }
+            if (depth == 0 && c == '-' && !(text.Length > 0 && text[^1] is 'd' or 'D' or '<' or '>' or '=')) End(true);
             if (c == '(') depth++;
             else if (c == ')') depth = Math.Max(0, depth - 1);
-            else if (depth == 0 && c is ' ' or ',' or '+')
-            {
-                if (i > start) parts.Add(notation[start..i]);
-                start = i + 1;
-            }
+            text.Append(c);
         }
+        End(false);
         return parts;
     }
 }
@@ -519,7 +641,8 @@ public sealed class DiceRoll
 
 /// <summary>
 /// How a roll ended, each die's number (in the order the dice were given; what it counts: a part die's share, a
-/// taken-away one's minus its number, 0d ones left out) and their total (empty and 0 unless it finished). Complex dice's real parts are in Rolls and Total, their imaginary parts in ImaginaryRolls (every die's,
+/// taken-away one's minus its number, 0d ones left out) rerolls and extra dice right after the die they came from)
+/// and their total (without the dropped ones, with the roll's plain numbers, counting instead of adding dice like 5d10>=8; empty and 0 unless it finished). Complex dice's real parts are in Rolls and Total, their imaginary parts in ImaginaryRolls (every die's,
 /// 0 for the rest) and ImaginaryTotal; TotalText writes it out ("12 + 7i", or "12" with no complex dice).
 /// </summary>
 public sealed record DiceResult(RunOutcome Outcome, IReadOnlyList<double> Rolls, double Total)
@@ -528,6 +651,9 @@ public sealed record DiceResult(RunOutcome Outcome, IReadOnlyList<double> Rolls,
     public IReadOnlyList<double> ImaginaryRolls { get; init; } = [];
 
     public double ImaginaryTotal { get; init; }
+
+    /// <summary>Whether each of Rolls was dropped, so it isn't in the total: rerolled, not kept, not counted, the worse of advantage's two (empty when none were).</summary>
+    public IReadOnlyList<bool> Dropped { get; init; } = [];
 
     /// <summary>The total as it's shown: "12 + 7i", "12 - 7i", or "12" with no complex dice.</summary>
     public string TotalText => ImaginaryRolls.Count == 0 ? Number(Total)

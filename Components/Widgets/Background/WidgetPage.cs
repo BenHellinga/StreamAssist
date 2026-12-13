@@ -595,8 +595,28 @@ const dieText = (label, sides) => sides >= 9 && (label === 6 || label === 9) ? `
 const dieTextSize = text => { const n = text.replace(/^-/, "").replace(/\.$/, "").length; return (n === 1 ? 1.25 : n === 2 ? 0.95 : 0.7) * (text.startsWith("-") ? 0.8 : 1); };
 const numberedUpTo = 100; // dice with more sides have no numbers on their faces (DiceNumbers.NumberedUpTo)
 
+// a face with its number in the middle of what's left of it, as big as fits (DieCut.Moved)
+function movedNumber(face, points) {
+  const less = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const crossed = (a, b) => Math.hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]);
+  let area = 0; const sum = [0, 0, 0];
+  for (let i = 1; i + 1 < points.length; i++) {
+    const piece = crossed(less(points[i], points[0]), less(points[i + 1], points[0]));
+    area += piece;
+    for (let k = 0; k < 3; k++) sum[k] += (points[0][k] + points[i][k] + points[i + 1][k]) * piece / 3;
+  }
+  if (area < 1e-9) return { ...face, size: 0 };
+  const center = sum.map(v => v / area);
+  let size = face.size;
+  for (let i = 0; i < points.length; i++) {
+    const edge = less(points[(i + 1) % points.length], points[i]), length = Math.hypot(...edge);
+    if (length > 1e-6) size = Math.min(size, crossed(less(center, points[i]), edge) / length);
+  }
+  return { ...face, center, size };
+}
+
 // a part die cut (in its own space: kept where v . n >= c), worked out once per die (DieCut.Apply): each face's kept
-// part, whether its number stays, the cut itself (convex dice), and the kept part's middle
+// part, its number moved to the middle of that (a strip's stays put), whether it still fits, the cut itself (convex dice), and the kept part's middle
 function cutOf(d, shape) {
   if (d.cutShape) return d.cutShape;
   const [nx, ny, nz, c] = d.cut, side = v => v[0] * nx + v[1] * ny + v[2] * nz - c;
@@ -610,7 +630,11 @@ function cutOf(d, shape) {
       const t = da / (da - db), p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
       kept.push(p); crossings.push(p);
     }
-    if (kept.length >= 3) { faces.push({ face, points: kept, keeps: side(face.center) >= face.size * 0.5 }); all.push(...kept); }
+    if (kept.length < 3) continue;
+    all.push(...kept);
+    const whole = points.every(p => side(p) >= 0);
+    const left = whole || shape.mesh || face.label === 0 ? face : movedNumber(face, kept);
+    faces.push({ face: left, points: kept, keeps: shape.mesh ? side(face.center) >= face.size * 0.5 : whole || left.size > 0.03 });
   }
   const mean = list => [0, 1, 2].map(k => list.reduce((sum, v) => sum + v[k], 0) / Math.max(1, list.length));
   let cap = null;
@@ -627,7 +651,7 @@ function cutOf(d, shape) {
 }
 
 // one die where it is (ctx: the canvas or the negative dice's layer); alpha: a taken-away one fading in; settled: its
-// big number shows (once landed; a taken-away one's while it rests at the start)
+// big number shows (a taken-away one has none)
 function drawDie(ctx, { d, x, y, h: up, turn, alpha = 1, settled }) {
   const shape = roll.shapes[d.shape];
   const r = roll.dieSize / 2 * (1 + 0.3 * up);
@@ -715,7 +739,7 @@ function drawDie(ctx, { d, x, y, h: up, turn, alpha = 1, settled }) {
   }
 
   // settled: its number big on it (a many-sided die's faces are small; a d4's number is underneath; a decimal one's is
-  // between two; a part or taken-away one counts other than its face): a part one's on what's left of it
+  // between two; a part one counts other than its face): a part one's on what's left of it
   if (settled && d.big) {
     const [bx, by] = cut ? on(cut.middle) : [x, y];
     ctx.font = `bold ${r * (d.bigText.length > 3 ? 0.5 : 0.75)}px "Segoe UI", system-ui, sans-serif`;
@@ -730,13 +754,13 @@ function drawDie(ctx, { d, x, y, h: up, turn, alpha = 1, settled }) {
 // (z-w), tumbled through 4D, seen in perspective along w, turned about the view's up and tipped towards the viewer;
 // drawn as its edges (one path per colour and depth band, far ones faint), the faces each part landed on filled in once
 // it has, each edge's number at its face, and its number big once it's landed; a part one (share) keeps that much of
-// its drawn width, from the left (cut on screen, after the projection)
+// its drawn width, cut across at cutAngle (on screen, after the projection)
 const duoprism = { distance: 2.8, pitch: 0.45, scale: 0.75, offset: 0.45, planes: [[0, 2], [0, 3], [1, 2], [1, 3]], bands: 6 };
 function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t, alpha: fade = 1, settled }) {
   const c = d.complex, p = c.real.corners.length, q = c.imaginary.corners.length, tau = Math.PI * 2, outer = ctx.globalAlpha;
   ctx.globalAlpha = outer * fade;
   const base = ctx.globalAlpha;
-  if (d.reversed) t = roll.lengthMs - t; // a taken-away one's own time runs backward
+  t = d.reversed ? d.endMs - t : t - d.startMs; // a taken-away one's own time runs backward
   const turned = ([x, y], a) => [Math.cos(a) * x - Math.sin(a) * y, Math.sin(a) * x + Math.cos(a) * y];
   const middle = (part, e) => { const a = part.corners[e], b = part.corners[(e + 1) % part.corners.length]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
   const r = roll.dieSize / 2 * (1 + 0.3 * up), unit = r * duoprism.scale;
@@ -756,10 +780,18 @@ function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t, alph
   let lo = Infinity, hi = -Infinity;
   for (const s of corners) { lo = Math.min(lo, s.depth); hi = Math.max(hi, s.depth); }
   const depthOf = z => (z - lo) / Math.max(1e-6, hi - lo); // 0 farthest, 1 nearest
-  let left = Infinity, right = -Infinity;
-  for (const s of corners) { left = Math.min(left, s.X); right = Math.max(right, s.X); }
-  const share = d.share ?? 1, cutAt = left + (right - left) * share;
-  if (share < 1) { ctx.save(); ctx.beginPath(); ctx.rect(left - r, y - r * 3, cutAt - left + r, r * 6); ctx.clip(); }
+  const share = d.share ?? 1, ca = Math.cos(d.cutAngle), sa = Math.sin(d.cutAngle);
+  let from = Infinity, to = -Infinity; // how far it reaches either way along the cut's direction, from its middle
+  for (const s of corners) { const along = (s.X - x) * ca + (s.Y - y) * sa; from = Math.min(from, along); to = Math.max(to, along); }
+  const cutAt = from + (to - from) * share;
+  if (share < 1) {
+    ctx.save(); ctx.beginPath();
+    [[from - r, -r * 3], [cutAt, -r * 3], [cutAt, r * 3], [from - r, r * 3]].forEach(([a, b], i) => {
+      const px = x + a * ca - b * sa, py = y + a * sa + b * ca;
+      if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    });
+    ctx.clip();
+  }
 
   // the faces each part landed on: a real face is the imaginary polygon at both ends of its edge, and the other way round
   const fill = (points, color) => {
@@ -810,7 +842,7 @@ function drawComplex(ctx, { d, x, y, h: up, tumble: [alpha, beta, turn], t, alph
   if (share < 1) ctx.restore();
 
   if (settled && d.big) {
-    if (share < 1) x = (left + cutAt) / 2; // on what's left of it
+    if (share < 1) { x += (from + cutAt) / 2 * ca; y += (from + cutAt) / 2 * sa; } // on what's left of it
     ctx.font = `bold ${r * (d.bigText.length > 3 ? 0.5 : 0.75)}px "Segoe UI", system-ui, sans-serif`;
     ctx.lineWidth = Math.max(1, r * 0.06); ctx.strokeStyle = shade(d.color, 0.35); ctx.strokeText(d.bigText, x, y);
     ctx.fillStyle = d.numberColor; ctx.fillText(d.bigText, x, y);
@@ -842,15 +874,14 @@ function drawDice(now) {
 
   // each die where it is: between its two path samples (x, y, height, then its turn as a quaternion w, x, y, z; a
   // complex die's: its real polygon's turn, its imaginary one's, how far through its tumble)
-  // a taken-away die (its path already backward) fades in, and shows its number big while it rests at the start
-  // (DiceMotion.AlphaAt / IsSettledAt)
-  const fadeMs = Math.min(400, roll.lengthMs * 0.15), restMs = roll.lengthMs * 0.25;
-  const dice = roll.dice.map(d => {
-    const count = d.path.length / 7;
-    const at = Math.max(0, Math.min(count - 1, t / roll.sampleMs));
+  // a taken-away die (its path already backward) fades in, a dropped one fades
+  // most of the way out; an extra one isn't there until it's thrown (DiceMotion.AlphaAt)
+  const dice = roll.dice.filter(d => t >= d.startMs).map(d => {
+    const count = d.path.length / 7, own = t - d.startMs, fadeMs = Math.min(400, (d.endMs - d.startMs) * 0.15);
+    const at = Math.max(0, Math.min(count - 1, own / roll.sampleMs));
     const i = Math.min(Math.floor(at), Math.max(0, count - 2)), f = count < 2 ? 0 : at - i;
     const p = k => count < 2 ? d.path[k] : d.path[i * 7 + k] + (d.path[(i + 1) * 7 + k] - d.path[i * 7 + k]) * f;
-    const alpha = d.reversed ? Math.max(0, Math.min(1, t / fadeMs)) : 1, settled = d.reversed ? t <= restMs : landed;
+    const alpha = (d.reversed ? Math.max(0, Math.min(1, own / fadeMs)) : 1) * (d.droppedMs != null ? 1 - 0.75 * Math.max(0, Math.min(1, (t - d.droppedMs) / fadeMs)) : 1), settled = t >= d.endMs;
     return d.complex ? { d, x: p(0), y: p(1), h: p(2), tumble: [p(3), p(4), p(5)], t, alpha, settled }
       : { d, x: p(0), y: p(1), h: p(2), turn: quatMatrix([p(3), p(4), p(5), p(6)]), alpha, settled };
   }).sort((a, b) => a.h - b.h);

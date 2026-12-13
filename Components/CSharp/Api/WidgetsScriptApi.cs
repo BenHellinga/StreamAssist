@@ -229,7 +229,7 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     public async Task<DiceResult> RollDiceAsync(string dice, DiceRoll? roll = null)
     {
         var changes = roll == null ? null : new DiceChanges(
-            roll.Dice?.Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces, Portion = d.Portion, Color = d.Color ?? "", NumberColor = d.NumberColor ?? "" }).ToList(),
+            roll.Dice?.Select(DieData.From).ToList(),
             roll.RollSeconds, roll.ShowSeconds, roll.DieSize, roll.Color, roll.NumberColor, roll.BoardWidth, roll.BoardHeight, roll.ShowTotal,
             roll.HitSound, roll.LandSound, roll.HitVolume, roll.LandVolume, roll.OutputDevice);
         SetStartDelay(dice, roll?.StartDelay);

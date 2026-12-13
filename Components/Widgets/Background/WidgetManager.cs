@@ -502,9 +502,13 @@ public sealed class WidgetManager : IDisposable
                     .Select(l => KeyValuePair.Create(l.ToString(System.Globalization.CultureInfo.InvariantCulture), (JsonNode?)d.Faces.TextOf(l)))]),
                 ["bigText"] = d.BigText,
                 ["big"] = d.IsBig,
+                ["startMs"] = d.Start * 1000, // thrown then (an extra one: after the rest landed), landed at endMs
+                ["endMs"] = d.End * 1000,
+                ["droppedMs"] = d.DroppedAt * 1000, // it fades from then: rerolled, not kept, the worse of two (null: it counts)
                 ["reversed"] = d.IsReversed, // a taken-away one: its path runs backward, it fades in
                 ["cut"] = d.Cut is { } cut ? new JsonArray(Math.Round(cut.Normal.X, 5), Math.Round(cut.Normal.Y, 5), Math.Round(cut.Normal.Z, 5), Math.Round(cut.Offset, 5)) : null,
-                ["share"] = Math.Abs(d.Portion), // a part complex die keeps this much of its drawn width
+                ["share"] = Math.Abs(d.Portion), // a part complex die keeps this much of its drawn width, cut across at cutAngle
+                ["cutAngle"] = Math.Round(d.CutAngle, 4),
                 ["complex"] = d.Faces.Complex is { } complex ? ComplexJson(complex) : null,
                 ["path"] = new JsonArray([.. d.Path.Select((v, i) => (JsonNode)Math.Round(v, i % DieRoll.Stride < 3 ? 2 : 4))]),
             })]),

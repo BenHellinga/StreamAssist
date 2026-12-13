@@ -53,7 +53,7 @@
 
                         <TextBlock Grid.Row="0" Grid.Column="0" Classes="Label Colon" Text="Dice:" VerticalAlignment="Center"/>
                         <TextBox Grid.Row="0" Grid.Column="1" Classes="Commit" Text="{Binding DiceInput}" HorizontalAlignment="Left"
-                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="e.g. 2d6 1d20"/>
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}" PlaceholderText="e.g. 2d6 adv(1d20)"/>
 
                         <TextBlock Grid.Row="1" Grid.Column="0" Classes="Label Colon" Text="Roll Time (s):" VerticalAlignment="Center"/>
                         <TextBox Grid.Row="1" Grid.Column="1" Classes="Commit" Text="{Binding RollSecondsInput}" HorizontalAlignment="Left"

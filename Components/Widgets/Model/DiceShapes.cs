@@ -372,7 +372,7 @@ public sealed class DieShape
 
 
     // the face a plane makes: a big square on it, cut down by every other plane
-    private static List<V3> FacePolygon(List<(V3 Normal, double Distance, bool Numbered)> planes, int index)
+    internal static List<V3> FacePolygon(List<(V3 Normal, double Distance, bool Numbered)> planes, int index)
     {
         var (normal, distance, _) = planes[index];
         var a = (Math.Abs(normal.X) < 0.9 ? new V3(1, 0, 0) : new V3(0, 1, 0)).Cross(normal).Normalized;

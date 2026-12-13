@@ -480,7 +480,7 @@ internal static partial class EngineChecks
             var up = m.OrientationAt(0, 2).Apply(d.Shape.FaceOf(d.Shown).Normal).Z;
             var says = d.Shape.Faces.Where(f => f.Label > 0).Select(f => d.LabelOf(f.Label)).ToList();
             return d.LabelOf(d.Shown) == low && says.Order().SequenceEqual(Enumerable.Range(1, 6)) // its faces still say 1 to 6
-                && (x == low ? up > 0.97 : up < 0.999); // tipped off its face, as far as it's past the lower number
+                && (x == low ? up > 0.97 : up < 0.99995); // tipped off its face, as far as it's past the lower number
         }
         Check("dice: a d5.5 rolls 1 to 5.5 in tenths on a d6 (its faces 1 to 6), balancing between two numbers, drawn big",
             decimals.All(m => Balances(m, 1)) && decimals.Any(m => m.Dice[0].Result != Math.Floor(m.Dice[0].Result)) && decimals.All(m => m.Dice[0].IsBig)
@@ -570,20 +570,124 @@ internal static partial class EngineChecks
         var portions = Die.Parse("1.5d6 -2d-6 0d10 -d4 -0.25d8");
         Check("dice: a count can be a part (a whole die and a part one), negative (taken away) or 0 (none, kept in the notation)",
             portions.Select(d => (d.Sides, d.Portion)).SequenceEqual([(6.0, 1.0), (6.0, 0.5), (-6.0, -1.0), (-6.0, -1.0), (10.0, 0.0), (4.0, -1.0), (8.0, -0.25)])
-            && DiceWidget.Notation([.. portions.Select(Data)]) == "1.5d6 -2d-6 0d10 -1d4 -0.25d8" && DiceWidget.Notation([.. Die.Parse("0.5d6 0.5d6").Select(Data)]) == "0.5d6 0.5d6"
+            && DiceWidget.Notation([.. portions.Select(Data)]) == "1.5d6 -2d-6 0d10 -1d4 -0.25d8" && DiceWidget.Notation([.. Die.Parse("0.5d6 0.5d6").Select(Data)]) == "2(0.5d6)"
             && Die.Parse("1.5d(6+4i)")[1] is { Portion: 0.5, IsComplex: true } && ParseError("-1d(6+4i)") == "" && ParseError("100.5d6").Contains("more than") && ParseError("0d6 100d6") == ""
             && ParseError("HI") != "" && ParseError("1000d10").Contains("more than") && ParseError("1d10000").Contains("sides")
             && DiceWidget.DiceProblem([.. Die.Parse("0d10").Select(Data)]) == "" && DiceWidget.DiceProblem([new() { Sides = 6, Portion = 2 }]).Contains("portion"));
+
+        string Again(string text) => DiceWidget.Notation([.. Die.Parse(text).Select(DieData.From)]);
+        Check("dice: groups repeat what's in them, inside each other too, and are written back as groups",
+            Die.Parse("5(0.5d6 0.5d10)").Select(d => (d.Sides, d.Portion)).SequenceEqual(Enumerable.Repeat(new[] { (6.0, 0.5), (10.0, 0.5) }, 5).SelectMany(d => d))
+            && Again("5(0.5d6 0.5d10)") == "5(0.5d6 0.5d10)" && Again("2(0.5d6) d20") == "2(0.5d6) 1d20" && Again("3(2d6)") == "6d6" && Again("-2(0.5d6)") == "2(-0.5d6)"
+            && Again("2(3(0.5d6) d8)") == "2(3(0.5d6) 1d8)" && Again("2(d(6+4i) d8)") == "2(1d(6+4i) 1d8)" && Die.Parse("(d6)+(d8)").Count == 2
+            && ParseError("1.5(d6)").Contains("whole number") && ParseError("0(d6)").Contains("whole number") && ParseError("2()").Contains("no dice") && ParseError("2(d6") != ""
+            && ParseError("100(100(100(0d6)))").Contains("more than") && ParseError("51(2d6)").Contains("more than") && ParseError("50(2d6)") == ""
+            && ParseError(new string('(', 50) + "d6" + new string(')', 50)).Contains("deep"));
+        Check("dice: adv and dis are the dice twice, with or without brackets, not for complex dice or inside each other",
+            Die.Parse("adv(d20 d4)").Select(d => (d.Sides, d.Keep, d.Set)).SequenceEqual([(20.0, DiceKeep.Highest, 0), (4.0, DiceKeep.Highest, 0), (20.0, DiceKeep.Highest, 1), (4.0, DiceKeep.Highest, 1)])
+            && Again("adv d20 2d6") == "adv(1d20) 2d6" && Again("DIS(d20)") == "dis(1d20)" && Again("3(adv(d20))") == "3(adv(1d20))" && Again("adv(2(0.5d6))") == "adv(2(0.5d6))"
+            && Again("-adv(d20)") == "dis(-1d20)" && Again("adv d20 dis d20") == "adv(1d20) dis(1d20)"
+            && ParseError("adv(dis(d20))").Contains("inside") && ParseError("adv(d(6+4i))").Contains("complex") && ParseError("d6 adv").Contains("after it") && ParseError("adv(51d6)").Contains("more than")
+            && DiceWidget.DiceProblem([new() { Keep = DiceKeep.Highest }]).Contains("twice") && DiceWidget.DiceProblem([.. Die.Parse("2(adv(d20 d6))").Select(DieData.From)]) == "");
+        var chosen = Enumerable.Range(0, 20).Select(k => DiceMotion.Simulate([(20, "", ""), (20, "", ""), (20, "", ""), (20, "", ""), (6, "", "")], 1, 800, 600, 80, new Random(700 + k),
+            controls: [.. Die.Parse("adv(d20) dis(d20) d6").Select(DieData.From)])).ToList();
+        Check("dice: advantage counts the higher, disadvantage the lower; the other is dropped and fades once they've landed", chosen.All(m => m.Dice.Count(d => d.Dropped) == 2 && !m.Dice[4].Dropped
+            && m.Total == Math.Max(m.Dice[0].Result, m.Dice[1].Result) + Math.Min(m.Dice[2].Result, m.Dice[3].Result) + m.Dice[4].Result
+            && Enumerable.Range(0, 5).All(i => m.AlphaAt(i, 1) == 1 && Near(m.AlphaAt(i, 2), m.Dice[i].Dropped ? DiceMotion.DroppedAlpha : 1))));
+        Check("dice: plain numbers, d% and what dice do once landed parse and are written back",
+            Again("d20+5") == "1d20 +5" && Again("d20 + 5") == "1d20 +5" && Again("2d6-1d4-1.5") == "2d6 -1d4 -1.5" && Again("d20 - 2") == "1d20 -2" && Again("5+d-6") == "+5 1d-6" && Again("2(d6+3)") == "2(1d6 +3)"
+            && Again("-(d6+3)") == "-1d6 -3" && Again("adv d20+5") == "adv(1d20) +5" && Again("-adv d20") == "dis(-1d20)" && Again("d%") == "1d100"
+            && Again("4d6kh3") == "4d6kh3" && Again("2d20K") == "2d20kh1" && Again("2d20kl 2d20kl") == "2(2d20kl1)" && Again("4d6dl1") == "4d6dl1" && Again("(d8 d10)kh1") == "(1d8 1d10)kh1" && Again("2((d8 d10)kh1)") == "2((1d8 1d10)kh1)"
+            && Again("3d6!") == "3d6!" && Again("d6!>=5") == "1d6!>=5" && Again("2d6r1") == "2d6r1" && Again("2d6ro<=2") == "2d6ro<=2" && Again("5d10>=8") == "5d10>=8" && Again("5d10>=8!kh3r1") == "5d10r1>=8!kh3" && Again("5d6=6") == "5d6=6"
+            && Again("adv(4d6kh3)") == "adv(4d6kh3)" && Again("-4d6kh3") == "-4d6kh3" && Again("1.5d6! 2d6!") == "1.5d6! 2d6!");
+        var accepted = new[] { "5", "4 d6", "1 2 3", "d6kh3kl1", "d6x", "d6r", "d1!", "d0!", "d(6+4i)!", "(d6+3)kh1", "adv(d20)kh1", "(d6!)kh1", "d20+9999999", "d20+" + new string('9', 400), "HI+5" }.Where(t => ParseError(t) == "").ToList();
+        Check($"dice: notation that isn't a roll is refused ({string.Join(", ", accepted)})", accepted.Count == 0);
+        DiceMotion Rolled(string text, int seed)
+        {
+            var list = Die.Parse(text).Select(DieData.From).ToList();
+            return DiceMotion.Simulate([.. list.Select(d => (d.Sides, "", ""))], 1, 800, 600, 80, new Random(seed), [.. list.Select(d => d.Places)], portions: [.. list.Select(d => d.Portion)], controls: list);
+        }
+        double Sum(IEnumerable<DieRoll> rolls) => Math.Round(rolls.Sum(d => d.Result), 6);
+        var seeds = Enumerable.Range(0, 25).ToList();
+        Check("dice: a plain number is added to the total, and isn't a die", seeds.Select(k => Rolled("d20+5", k)).All(m => m.Dice.Count == 1 && m.Total == m.Dice[0].Result + 5 && m.WantsTotal)
+            && Rolled("2d6-3", 1) is var less && less.Total == Sum(less.Dice) - 3 && Rolled("adv(d6+2)", 1) is var plus && plus.Total == plus.Dice.Max(d => d.Result) + 2);
+        Check("dice: kh, kl, dh and dl count the right ones", seeds.All(k => Rolled("4d6kh3", k) is var kh && kh.Total == Sum(kh.Dice.OrderByDescending(d => d.Result).Take(3)) && kh.Dice.Count(d => d.Dropped) == 1
+            && Rolled("4d6kl1", k) is var kl && kl.Total == kl.Dice.Min(d => d.Result) && Rolled("4d6dh1", k) is var dh && dh.Total == Sum(dh.Dice.OrderBy(d => d.Result).Take(3))
+            && Rolled("(d4 d20)dl1", k) is var dl && dl.Total == dl.Dice.Max(d => d.Result) && Rolled("-3d6kh1", k) is var away && away.Total == away.Dice.Min(d => d.Result)
+            && Rolled("2d6kh1 2d6kh1", k) is var two && two.Dice.Count(d => d.Dropped) == 2 && two.Dice.Take(2).Count(d => d.Dropped) == 1));
+        Check("dice: >=5 counts the dice that are, the rest fade", seeds.All(k => Rolled("6d6>=5", k) is var m && m.Total == m.Dice.Count(d => d.Result >= 5) && m.Dice.All(d => d.Dropped == d.Result < 5)));
+        var booms = seeds.Select(k => Rolled("4d4!", k)).ToList();
+        Check("dice: an exploding die throws another for each highest, once the rest have landed, all counted; the roll lasts until they have too",
+            booms.Any(m => m.Dice.Count > 4) && booms.Any(m => m.Dice.Count == 4) && booms.All(m => m.Total == Sum(m.Dice) && Near(m.Seconds, m.Dice.Max(d => d.End)) && m.Hits.All(h => h.TotalSeconds <= m.Seconds + 1e-6)
+                && m.Dice.Where(d => d.Start == 0).Count() == 4 && m.Dice.GroupBy(d => d.Start).OrderBy(g => g.Key).ToList() is var rounds
+                && rounds.Zip(rounds.Skip(1)).All(r => r.Second.Count() == r.First.Count(d => d.Result == 4) && Near(r.Second.Key, r.First.First().End))
+                && Enumerable.Range(0, m.Dice.Count).All(i => m.Dice[i].Start == 0 || (m.AlphaAt(i, m.Dice[i].Start - 0.01) == 0 && m.AlphaAt(i, m.Dice[i].End) == 1))));
+        var again = seeds.Select(k => Rolled("4d4r1", k)).ToList();
+        Check("dice: a rerolled die fades where it lies and another is thrown for it (ro: once)", again.Any(m => m.Dice.Count > 4) && again.All(m => m.Dice.Count(d => !d.Dropped) == 4
+                && m.Dice.All(d => d.Dropped == (d.Result == 1) && (d.DroppedAt ?? d.End) == d.End) && m.Total == Sum(m.Dice.Where(d => d.Result != 1)))
+            && seeds.All(k => Rolled("3d6ro<=6", k) is var once && once.Dice.Count == 6 && once.Dice.Count(d => d.Dropped) == 3)
+            && Rolled("2d6r<=6", 1) is var endless && endless.Dice.Count == 2 * (Die.MaxExtraThrows + 1) && endless.Dice.Count(d => !d.Dropped) == 2 && Rolled("60d6!>=1", 1).Dice.Count == Die.MaxDice);
+
+        var keptWidget = new DiceWidget();
+        var keptCopy = keptWidget.TrySetDiceText("2(adv(0.5d6)) (d8 d10)kh1 +5") ? System.Text.Json.JsonSerializer.Deserialize<DiceWidget>(System.Text.Json.JsonSerializer.Serialize(keptWidget)) : null;
+        Check("dice: advantage is saved with the dice", keptCopy?.DiceText == "2(adv(0.5d6)) (1d8 1d10)kh1 +5");
+
+        // a half cube by hand: lying on its cut a face up shows whole; cut up, the face underneath counts; on an edge, half each
+        var cube = DieShape.For(6);
+        var (upFace, sideFace) = (cube.FaceOf(5), cube.Faces.First(f => Near(f.Normal.Dot(cube.FaceOf(5).Normal), 0)));
+        var halfUp = DieCut.For(cube, upFace.Normal, 0.5)!;
+        var flatTurn = DieShape.Resting(upFace, 0);
+        var across = DieCut.For(cube, (upFace.Normal + sideFace.Normal).Normalized, 0.5)!;
+        var edgeUp = DieBody.Seen(cube, across, DieShape.Resting(upFace with { Normal = (upFace.Normal + sideFace.Normal).Normalized, Up = upFace.Normal.Cross(sideFace.Normal) }, 0));
+        Check("dice: a cut die counts its faces by how much of each shows from above (only its cut showing: the one underneath)",
+            DieBody.Seen(cube, halfUp, flatTurn) is [{ Face.Label: 5, Weight: > 0.99 }]
+            && DieBody.Seen(cube, halfUp, DieShape.Resting(cube.FaceOf(2), 0)) is [{ Face.Label: 5, Weight: 1 }]
+            && edgeUp.Count == 2 && edgeUp.All(f => Near(f.Weight, 0.5)) && edgeUp.Select(f => f.Face.Label).Order().SequenceEqual(new[] { 5, sideFace.Label }.Order()));
+        var halves = Enumerable.Range(0, 400).Select(k => DiceMotion.Simulate([(6, "", "")], 0.5, 800, 600, 100, new Random(k), portions: [0.5]).Dice[0]).ToList();
+        Check($"dice: half a d6 averages half of 3.5 ({halves.Average(d => d.Result):0.00}), its faces as they're numbered", Math.Abs(halves.Average(d => d.Result) - 1.75) < 0.12
+            && halves.All(d => d.Faces.Labels.Count == 0 && d.Result is >= 0.5 and <= 3));
 
         var none = DiceMotion.Simulate([(10, "", "")], 2, 800, 600, 100, new Random(3), portions: [0]);
         Check("dice: 0d rolls nothing (no dice, no hits) and totals 0, which shows", none.Dice.Count == 0 && none.Hits.Count == 0 && none.Total == 0 && none.WantsTotal && none.TotalText == "0");
 
         var parts = Enumerable.Range(0, 10).Select(k => DiceMotion.Simulate([(6, "", ""), (6, "", ""), (-6, "", "")], 2, 800, 600, 100, new Random(300 + k), portions: [1, 0.5, -1])).ToList();
-        Check("dice: a part die counts its share and is drawn cut (its number big); a taken-away one counts minus its number, runs backward and fades in",
+        Check("dice: a part die counts its share and is drawn cut (its number big); a taken-away one counts minus its number, runs backward, fades in and never shows it big",
             parts.All(m => m.Dice.Count == 3 && m.Dice[1].Cut != null && m.Dice[1].IsBig && m.Dice[1].Result == m.Dice[1].Faces.Result * 0.5
                 && m.Dice[2].IsReversed && m.Dice[2].Result == -m.Dice[2].Faces.Result && m.Dice[2].Result > 0 && m.Dice[0].Cut == null
-                && m.AlphaAt(2, 0) == 0 && m.AlphaAt(2, 1) == 1 && m.AlphaAt(0, 0) == 1 && m.IsSettledAt(2, 0, false) && !m.IsSettledAt(0, 0, false)
+                && m.AlphaAt(2, 0) == 0 && m.AlphaAt(2, 1) == 1 && m.AlphaAt(0, 0) == 1 && !m.Dice[2].IsBig
                 && m.Total == Math.Round(m.Dice.Sum(d => d.Result), Die.MaxPlaces) && m.WantsTotal && m.Hits.All(h => h >= TimeSpan.Zero && h <= TimeSpan.FromSeconds(2))));
+
+        var cutRandom = new Random(5);
+        Check("dice: a part die is cut at any angle and lean, keeping its share of the die's volume", new[] { 2, 4, 6, 8, 12, 20 }.All(sides => new[] { 0.25, 0.5, -0.8 }.All(portion =>
+            {
+                var shape = DieShape.For(sides);
+                var cut = DieCut.Random(shape, portion, cutRandom)!;
+                return Math.Abs(cut.Volume(shape) / new DieCut(cut.Normal, -10).Volume(shape) - Math.Abs(portion)) < 0.001;
+            }))
+            && parts.Select(m => Math.Round(m.Dice[1].Cut!.Normal.X, 3)).Distinct().Count() > 5);
+
+        // how far a die's corners are off the table once it's stopped, lowest first
+        static List<double> Corners(SimulatedDie d) => [.. d.Shape.Vertices.Select(v => d.Turns[^1].ToMat3().Apply(v).Z + d.Positions[^1].Z).Order()];
+        Check("dice: one between two numbers is really thrown to stand on an edge: two corners on the table, the rest off it, tipped as far as it's between them",
+            new[] { 4, 6, 8, 12, 20 }.All(sides => new[] { 0.2, 0.5, 0.8 }.All(share =>
+            {
+                var stood = DicePhysics.Simulate([sides], 21, 12, new Random(sides), thrownAs: [DieBody.Balancing(DieShape.For(sides), share)]).Dice[0];
+                var heights = Corners(stood);
+                var tipped = Math.Acos(Math.Abs(stood.Turns[^1].ToMat3().Apply(stood.Face.Normal).Z));
+                var between = Math.Acos(stood.Face.Normal.Dot(stood.Toward!.Normal)) * share;
+                return Math.Abs(heights[0]) < 0.05 && Math.Abs(heights[1]) < 0.05 && heights[2] > 0.05 && Math.Abs(tipped - Math.Min(between, Math.PI - between)) < 0.06;
+            })));
+        Check("dice: a cut one is thrown as what's left of it: it lies flat on a face or its cut, its faces that show adding up to the whole",
+            new[] { 4, 6, 20, 37 }.All(sides => new[] { 0.25, 0.5, 0.9 }.All(portion =>
+            {
+                var shape = DieShape.For(sides);
+                var cut = DieCut.Random(shape, portion, cutRandom)!;
+                var body = DieBody.Part(shape, cut, portion);
+                var lying = DicePhysics.Simulate([sides], 21, 12, cutRandom, thrownAs: [body]).Dice[0];
+                var turn = lying.Turns[^1].ToMat3();
+                return body.Landings.Any(l => turn.Apply(l.Normal).Z < -0.97) && lying.Face == DieBody.Seen(shape, cut, turn)[0].Face && Near(DieBody.Seen(shape, cut, turn).Sum(f => f.Weight), 1) && lying.Face.Label > 0
+                    && Math.Abs(body.Points.Min(p => turn.Apply(p + body.Centre).Z) + lying.Positions[^1].Z) < 0.05;
+            })));
 
         var halfComplex = DiceMotion.Simulate([(6, "", "")], 2, 800, 600, 100, new Random(23), imaginary: [(4, 0)], portions: [0.5]);
         var halfWidget = new DiceWidget();

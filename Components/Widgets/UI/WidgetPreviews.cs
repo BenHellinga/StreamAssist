@@ -438,8 +438,8 @@ public sealed class DicePreview : Control
         Point On(V3 v) => new(center.X + v.X * r, center.Y + v.Y * r);
         if (die is { Tumble: { } tumble, Faces.Complex: { } complex })
         {
-            var middle = DrawComplex(context, complex, tumble, center, color, numberBrush, r, scale, die.Share);
-            if (die.Settled) DrawBig(context, die, middle, color, numberBrush, r);
+            var middle = DrawComplex(context, complex, tumble, center, color, numberBrush, r, scale, die.Share, die.CutAngle);
+            if (die.Settled && die.ShowBig) DrawBig(context, die, middle, color, numberBrush, r);
             return;
         }
         var corners = die.Shape.Vertices.Select(v => On(die.Turn.Apply(v))).ToArray(); // each corner once
@@ -519,8 +519,8 @@ public sealed class DicePreview : Control
 
     // a complex die (Duoprism): its edges (one geometry per colour and depth band, far ones faint), the faces each part
     // landed on filled in once it has, and each face's number (unless too small to read); a part one keeps share of its
-    // drawn width, from the left (cut on screen, after the projection). Gives the middle of what's drawn, for its number
-    private static Point DrawComplex(DrawingContext context, ComplexFaces complex, Tumble tumble, Point center, Color color, IBrush numberBrush, double r, double scale, double share)
+    // drawn width, cut across at cutAngle (on screen, after the projection). Gives the middle of what's drawn, for its number
+    private static Point DrawComplex(DrawingContext context, ComplexFaces complex, Tumble tumble, Point center, Color color, IBrush numberBrush, double r, double scale, double share, double cutAngle)
     {
         const int bands = 6;
         var (p, q) = (complex.Real.Edges, complex.Imaginary.Edges);
@@ -531,9 +531,14 @@ public sealed class DicePreview : Control
         Duoprism.Point2 Corner(int j, int k) => corners[j % p * q + k % q];
         var (lo, hi) = (corners.Min(c => c.Depth), corners.Max(c => c.Depth));
         double Near(double depth) => (depth - lo) / Math.Max(1e-6, hi - lo);
-        var (left, right) = (points.Min(c => c.X), points.Max(c => c.X));
-        var cutAt = left + (right - left) * share;
-        using var kept = share < 1 ? context.PushClip(new Rect(left - r, center.Y - r * 3, cutAt - left + r, r * 6)) : default(DrawingContext.PushedState?);
+        var (cos, sin) = (Math.Cos(cutAngle), Math.Sin(cutAngle));
+        var along = points.Select(c => (c.X - center.X) * cos + (c.Y - center.Y) * sin).ToList();
+        var (from, to) = (along.Min(), along.Max()); // how far it reaches either way along the cut's direction
+        var cutAt = from + (to - from) * share;
+        Point Across(double a, double b) => new(center.X + a * cos - b * sin, center.Y + a * sin + b * cos);
+        using var kept = share < 1
+            ? context.PushGeometryClip(new PolylineGeometry([Across(from - r, -r * 3), Across(cutAt, -r * 3), Across(cutAt, r * 3), Across(from - r, r * 3)], true))
+            : default(DrawingContext.PushedState?);
 
         // the faces each part landed on: a real face is the imaginary polygon at both ends of its edge, and the other way round
         void Fill(IEnumerable<Point> ring, Color fill)
@@ -595,7 +600,7 @@ public sealed class DicePreview : Control
                 context.DrawGeometry(numberBrush, null, geometry);
             }
         }
-        return share < 1 ? new Point((left + cutAt) / 2, center.Y) : center;
+        return share < 1 ? Across((from + cutAt) / 2, 0) : center;
     }
 
 

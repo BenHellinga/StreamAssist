@@ -14,8 +14,15 @@ namespace StreamAssist.Components.Widgets.Model;
 
 // one die as the physics leaves it: where it was every DicePhysics.SampleSeconds (x, y on the board, z above the
 // table, in die radii) and how it was turned, and the face it landed on (Top: facing the viewer; otherwise facing the
-// table, like a d4's, whose top is a point)
-public sealed record SimulatedDie(DieShape Shape, V3[] Positions, Quat[] Turns, DieFace Face, bool Top);
+// table, like a d4's, whose top is a point). Toward: the face it's tipped towards (one thrown to balance on an edge). A
+// cut one's Face is the one that shows most
+public sealed record SimulatedDie(DieShape Shape, V3[] Positions, Quat[] Turns, DieFace Face, bool Top, DieFace? Toward = null, DieBody? Body = null);
+
+
+
+// a die lying still from before, that others thrown later hit: its sides and body (null: its own shape), where its own middle
+// is and how it's turned (in die radii), and whether it's a negative one (only they hit it)
+public sealed record LyingDie(int Sides, DieBody? Body, V3 At, Quat Turn, bool Negative);
 
 
 
@@ -35,6 +42,7 @@ public static class DicePhysics
     private const int MaxTries = 8;
     private const double MaxTrySeconds = 3;     // retrying stops after this long (the roll waits for it)
     private const double Flat = 0.97;           // how square to the table a face must be to count as landed on
+    private const double Balanced = 0.9995;     // the same for one standing on an edge (2 degrees): leaning on a wall shows
     private const int RoundAbove = 24;          // dice with more sides are nearly balls: they roll a long way
     private const float RollingDrag = 1.5f;     // so on the table they slow by this much a second (a felt table's drag)
     private const float WallThickness = 20;     // die radii
@@ -59,17 +67,19 @@ public static class DicePhysics
     // Negative dice (negative: true for those) and the rest pass straight through each other: each kind only hits its own
     // kind (and the walls). A d0 (just a 0, nothing solid) passes through every die and only hits the walls. Complex
     // dice (complex: true for those) are balls that only hit each other and the walls (their tumble through 4D is
-    // drawn, not simulated)
+    // drawn, not simulated). thrownAs: what's thrown in place of each die (a balancing one's, a cut one's); null: itself. lying: dice already on the
+    // board, which don't move
     public static (SimulatedDie[] Dice, double Seconds, List<double> Hits) Simulate(IReadOnlyList<int> sides, double width, double height, Random random,
-        IReadOnlyList<bool>? negative = null, IReadOnlyList<bool>? complex = null)
+        IReadOnlyList<bool>? negative = null, IReadOnlyList<bool>? complex = null, IReadOnlyList<DieBody?>? thrownAs = null, IReadOnlyList<LyingDie>? lying = null)
     {
         var balls = complex ?? [.. sides.Select(_ => false)];
         var kinds = sides.Select((_, i) => balls[i] ? 2 : negative?[i] == true ? 1 : 0).ToList();
+        var stands = thrownAs ?? [.. sides.Select(_ => (DieBody?)null)];
         var clock = Stopwatch.StartNew();
         for (var attempt = 1; ; attempt++)
         {
             var last = attempt >= MaxTries || clock.Elapsed.TotalSeconds > MaxTrySeconds;
-            if (Once(sides, kinds, width, height, random, last) is { } done)
+            if (Once(sides, kinds, stands, lying ?? [], width, height, random, last) is { } done)
                 return done;
         }
     }
@@ -80,7 +90,7 @@ public static class DicePhysics
 
     // one throw; null if it has to be thrown again (never when it's the last)
     // kinds: 0 a die, 1 a negative die, 2 a complex die (a ball); each only hits its own kind
-    private static (SimulatedDie[], double, List<double>)? Once(IReadOnlyList<int> sides, IReadOnlyList<int> kinds, double width, double height, Random random, bool last)
+    private static (SimulatedDie[], double, List<double>)? Once(IReadOnlyList<int> sides, IReadOnlyList<int> kinds, IReadOnlyList<DieBody?> stands, IReadOnlyList<LyingDie> lying, double width, double height, Random random, bool last)
     {
         using var world = new World();
         world.Gravity = new JVector(0, 0, -Gravity);
@@ -132,7 +142,7 @@ public static class DicePhysics
             aims[i] = new JVector((float)Math.Clamp(x + vx / speed * reach, 1.5, width - 1.5), (float)Math.Clamp(y + vy / speed * reach, 1.5, height - 1.5), 0);
 
             var body = world.CreateRigidBody();
-            body.AddShape(kinds[i] == 2 ? new SphereShape(ComplexRadius) : DieShape.For(sides[i]).LandsAnyway ? CloudOf(sides[i]) : HullOf(sides[i]).Clone());
+            body.AddShape(kinds[i] == 2 ? new SphereShape(ComplexRadius) : ShapeOf(sides[i], stands[i]));
             body.Position = new JVector((float)x, (float)y, (float)(2 + random.NextDouble() * 2 + row * 0.5));
             body.Orientation = RandomTurn(random);
             body.Velocity = new JVector((float)vx, (float)vy, (float)(5 + random.NextDouble() * 10));
@@ -149,9 +159,21 @@ public static class DicePhysics
             bodies[i] = body;
         }
 
+        // the ones already there (after the thrown ones in the filter's lists)
+        for (var i = 0; i < lying.Count; i++)
+        {
+            var (die, turn) = (lying[i], lying[i].Turn);
+            var centre = die.Body is { } own ? die.At + turn.ToMat3().Apply(own.Centre) : die.At;
+            var body = Static(world, ShapeOf(die.Sides, die.Body), J(centre), 0.55f, 0.4f);
+            body.Orientation = new JQuaternion((float)turn.X, (float)turn.Y, (float)turn.Z, (float)turn.W);
+            body.Tag = bodies.Length + i;
+        }
+
         // a die goes through the board's edges until it's on the board
-        var entered = new bool[bodies.Length];
-        world.NarrowPhaseFilter = new EdgeFilter(walls, entered, kinds, [.. sides.Select((n, i) => kinds[i] != 2 && DieShape.For(n).Glyph != null)]);
+        var entered = new bool[bodies.Length + lying.Count];
+        Array.Fill(entered, true, bodies.Length, lying.Count);
+        world.NarrowPhaseFilter = new EdgeFilter(walls, entered, [.. kinds, .. lying.Select(l => l.Negative ? 1 : 0)],
+            [.. sides.Select((n, i) => kinds[i] != 2 && DieShape.For(n).Glyph != null), .. lying.Select(_ => false)]);
         var minimum = (float)(Math.Min(width, height) * EntrySpeed); // how fast one still outside always heads in
 
         var positions = bodies.Select(_ => new List<V3>()).ToArray();
@@ -167,8 +189,10 @@ public static class DicePhysics
             {
                 var p = bodies[i].Position;
                 var q = bodies[i].Orientation;
-                positions[i].Add(new V3(p.X, p.Y, p.Z));
-                turns[i].Add(new Quat(q.W, q.X, q.Y, q.Z));
+                var turn = new Quat(q.W, q.X, q.Y, q.Z);
+                var at = new V3(p.X, p.Y, p.Z);
+                positions[i].Add(stands[i] is { } part ? at - turn.ToMat3().Apply(part.Centre) : at); // the die's own middle, not its weight's
+                turns[i].Add(turn);
                 entered[i] |= p.X > 1 && p.X < w - 1 && p.Y > 1 && p.Y < h - 1;
             }
             if (still >= StillSeconds || seconds >= MaxSeconds)
@@ -249,6 +273,24 @@ public static class DicePhysics
             }
 
             var turn = turns[i][^1].ToMat3();
+            if (stands[i] is { } stand)
+            {
+                var above = stand.Landings.MaxBy(l => turn.Apply(l.Normal).Z)!;
+                var below = stand.Landings.MinBy(l => turn.Apply(l.Normal).Z)!;
+                var flat = turn.Apply(below.Normal).Z < -Flat;
+                if (stand.Cut != null) // lying on any side of it will do
+                {
+                    if ((!flat || !onBoard) && !last) return null;
+                    dice[i] = new SimulatedDie(shape, [.. positions[i]], [.. turns[i]], DieBody.Seen(shape, stand.Cut, turn)[0].Face, true, null, stand);
+                    continue;
+                }
+                var (landing, onTop) = turn.Apply(below.Normal).Z > -Balanced ? (null, true)
+                    : turn.Apply(above.Normal).Z > Flat && above.Face != null ? (above, true) : below.Face != null ? (below, false) : (null, true);
+                if ((landing == null || !onBoard) && !last) return null;
+                landing ??= stand.Landings.Where(l => l.Face != null).MaxBy(l => turn.Apply(l.Normal).Z)!;
+                dice[i] = new SimulatedDie(shape, [.. positions[i]], [.. turns[i]], landing.Face!, onTop, landing.Toward, stand);
+                continue;
+            }
             var up = shape.Faces.MaxBy(f => turn.Apply(f.Normal).Z)!;
             var down = shape.Faces.MinBy(f => turn.Apply(f.Normal).Z)!;
             var (face, top) = turn.Apply(up.Normal).Z > Flat && up.Label > 0 ? (up, true)
@@ -278,6 +320,11 @@ public static class DicePhysics
         body.Friction = friction;
         return body;
     }
+
+
+
+    private static RigidBodyShape ShapeOf(int sides, DieBody? body) => body != null ? new PointCloudShape(body.Points.Select(J).ToList())
+        : DieShape.For(sides).LandsAnyway ? CloudOf(sides) : HullOf(sides).Clone();
 
 
 
