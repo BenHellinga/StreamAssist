@@ -360,7 +360,7 @@ internal static partial class EngineChecks
         var savedDash = System.Text.Json.JsonSerializer.Serialize(dash);
         var loadedDash = System.Text.Json.JsonSerializer.Deserialize<DashboardComponentModel>(savedDash)!;
         Check("built-in docks: saved with their settings, a config's layout keeps showing them", loadedDash.SoundsDock.IsDisabled && loadedDash.SoundsDock.Name == "Sounds"
-            && loadedDash.BuiltInDocks.Count == 4 && loadedDash.Config!.IsPlaced(loadedDash.TtsDock) && loadedDash.Config.DockById(loadedDash.TtsDock.Id) == loadedDash.TtsDock);
+            && loadedDash.BuiltInDocks.Count == 5 && loadedDash.Config!.IsPlaced(loadedDash.TtsDock) && loadedDash.Config.DockById(loadedDash.TtsDock.Id) == loadedDash.TtsDock);
         loadedDash.Dispose();
         dash.SoundsDock.SetIsDisabled(false);
         cfg.TryRemoveDock(dash.TtsDock);

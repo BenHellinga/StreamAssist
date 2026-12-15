@@ -38,7 +38,7 @@
             <DockPanel>
 
                 <StackPanel DockPanel.Dock="Top" ClipToBounds="True" Margin="{s:Gap PadAll}" Spacing="{DynamicResource SmallVerticalGap}">
-                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal" Spacing="{DynamicResource SmallHorizontalGap}" HorizontalAlignment="Left" Margin="{s:Gap CornerButtonsRoom}">
 
                         <TextBox Classes="Commit" Text="{Binding NameInput}" MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"
                                  Height="{DynamicResource ControlHeight}" MinHeight="0" VerticalContentAlignment="Center"/>

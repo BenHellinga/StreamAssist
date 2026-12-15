@@ -68,6 +68,7 @@ public partial class DockViewModel : ViewModelBase, IEditButtons, ICommitOnLeave
             DockKind.Indicator => new IndicatorDockViewModel(dock),
             DockKind.Variable => new VariableDockViewModel(dock, GlobalContext.DataModel),
             DockKind.Blank => new BlankDockViewModel(config, dock),
+            DockKind.ChatCursor => new ChatCursorDockViewModel(GlobalContext.ChatbotComponentModel?.ChatCursor),
             _ => new ConsoleDockViewModel(dock),
         };
 

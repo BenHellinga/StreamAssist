@@ -8,13 +8,13 @@
              xmlns:console="using:StreamAssist.Components.OutputConsole.UI"
         xmlns:s="using:StreamAssist.Styles">
 
-    <!-- editor | block list -->
+    <!-- editor | block list (only while the binding runs its blocks) -->
 
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" MinWidth="100"/>
             <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="{Binding BlockListWidth, Mode=TwoWay}" MinWidth="100"/>
+            <ColumnDefinition Width="{Binding BlockListColumnWidth, Mode=TwoWay}" MinWidth="{Binding BlockListMinWidth}"/>
         </Grid.ColumnDefinitions>
 
         <!-- editor -->
@@ -190,11 +190,13 @@
             </Grid>
         </Grid>
 
-        <GridSplitter Grid.Column="1" Classes="ColumnSplitter"/>
+        <GridSplitter Grid.Column="1" Classes="ColumnSplitter" IsVisible="{Binding !IsCSharp}"/>
 
         <!-- block list -->
 
-        <ui:BlockPaletteView Grid.Column="2" DataContext="{Binding Palette}"/>
+        <Panel Grid.Column="2" IsVisible="{Binding !IsCSharp}">
+            <ui:BlockPaletteView DataContext="{Binding Palette}"/>
+        </Panel>
 
     </Grid>
 

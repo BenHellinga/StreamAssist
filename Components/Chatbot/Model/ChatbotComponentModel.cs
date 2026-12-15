@@ -30,10 +30,10 @@ public class ChatbotComponentModel : ModelBase
     private bool _chatOnlyAsBot;
     private bool _isEnabled;
     private bool _isBotEnabled;
-    private string _commandError;
     private readonly ConfigSet<ChatConfigModel> _chatConfigs;
     private readonly ConfigSet<EventsConfigModel> _eventsConfigs;
     private readonly ChatHistoryModel _chatHistory; // the last chat messages, not saved
+    private readonly ChatCursorModel _chatCursor; // a message picked in it (Chat Cursor dock, Twitch.ChatCursor), not saved
 
 
 
@@ -62,6 +62,7 @@ public class ChatbotComponentModel : ModelBase
     [JsonIgnore] public RedeemList? Redeems => _eventsConfigs.Selected?.Redeems;
     [JsonIgnore] public IReadOnlyList<ChatEventSlot> Events => _eventsConfigs.Selected?.Events ?? []; // in ChatEvents.All order
     [JsonIgnore] public ChatHistoryModel ChatHistory => _chatHistory;
+    [JsonIgnore] public ChatCursorModel ChatCursor => _chatCursor;
 
 
 
@@ -129,6 +130,7 @@ public class ChatbotComponentModel : ModelBase
     public event Action? CredentialsChanged; // client id or secret changed (saved to auth.json)
     public event Action? Changed; // anything else changed (saved to chatbot.json)
     public event Action<NewReward>? CreateRewardRequested; // the background creates it on twitch, then adds its redeem row
+    public event Action<IReadOnlyDictionary<string, string>>? ChatMessageReceived; // every chat message, after its tree and event ran (scripts reading chat)
 
 
 
@@ -145,10 +147,10 @@ public class ChatbotComponentModel : ModelBase
         _chatOnlyAsBot = false;
         _isEnabled = false;
         _isBotEnabled = false;
-        _commandError = "";
         _chatConfigs = new("chat config", () => new ChatConfigModel());
         _eventsConfigs = new("events config", () => new EventsConfigModel());
         _chatHistory = new();
+        _chatCursor = new(_chatHistory);
 
         _chatConfigs.Changed += OnContentsChanged;
         _eventsConfigs.Changed += OnContentsChanged;
@@ -248,6 +250,20 @@ public class ChatbotComponentModel : ModelBase
 
 
 
+    // a chat message arrived (from twitch, or the test panel): it goes in the chat history, through the chat tree, then
+    // to the Chat Message event and whatever is reading chat. True if the tree ran a binding
+    public bool ReceiveChatMessage(IReadOnlyDictionary<string, string> parameters)
+    {
+        _chatHistory.Add(parameters);
+        var text = parameters.TryGetValue("message", out var message) ? message : "";
+        var ran = TryMatchMessage(new ChatMatchState(text, 0, parameters));
+        if (Events.Count > 0) TryRunEvent(ChatEvents.ChatMessage, parameters);
+        ChatMessageReceived?.Invoke(parameters);
+        return ran;
+    }
+
+
+
     // runs a chat message through the chat tree, true once a binding has run
     public bool TryMatchMessage(ChatMatchState state) => Root != null && ChatBlock.TryMatchSlot(Root, state);
 
@@ -311,81 +327,41 @@ public class ChatbotComponentModel : ModelBase
 
 
 
-    // editable commands (what chat's !addcom / !editcom / !delcom change)
-    // commands are found by walking the whole tree's literal rows (see FindCommandPlaces), but only ones inside an
-    // Editable Commands block can be changed, and only whole commands: a row whose text completes the command and that
-    // runs a binding (never one that leads into more blocks). logErrors is false when chat asked, so chatters can't
-    // fill the console, and failure says why (so chat can be told instead)
+    // command tables: custom commands are rows of a Data table that a Command Table block answers (see
+    // CommandTableChatBlock); the API (Commands) changes them, the tree only says where they sit and what's taken
 
 
 
-    // why the last add / edit / delete was refused, e.g. "can't add !hi, already exists" (for one asked not to log it)
-    [JsonIgnore] public string CommandError => _commandError;
-
-
-
-    public bool TryAddCommand(string command, string response, bool logErrors = true) => TryAddCommand(command, response, out _, logErrors);
-    public bool TryEditCommand(string command, string response, bool logErrors = true) => TryEditCommand(command, response, out _, logErrors);
-    public bool TryDeleteCommand(string command, bool logErrors = true) => TryDeleteCommand(command, out _, logErrors);
-
-
-
-    // adds a row that replies with the response to the first Editable Commands block it fits, e.g. ("!hello", "hi there")
-    // adds hello to one after a "!" row, or !hello to one with no prefix (plain text rows match whole words, so it doesn't
-    // run for !helloworld). It mustn't already be a command anywhere in the tree
-    public bool TryAddCommand(string command, string response, out CommandFailure failure, bool logErrors = true)
+    // what's typed before a command of this table, from where its first Command Table sits in the tree (one after a
+    // "!" row: "!"; one at the top: ""), null if no Command Table shows the table
+    public string? CommandPrefix(string table)
     {
-        if (!TryCheckCommand(command, "add", logErrors, out failure, out var name)) return false;
-
-        var text = response.Trim();
-        if (text == "") return Refuse(logErrors, out failure, CommandFailure.Invalid, $"can't add {name}, no response");
-
-        var places = FindCommandPlaces(Root!.Block, name, false).ToList();
-        if (places.Any(p => p.Row != null && !p.Row.Target.IsEmpty))
-            return Refuse(logErrors, out failure, CommandFailure.AlreadyExists, $"can't add {name}, already exists");
-
-        // a row with just the command typed in gets the binding, otherwise a new row goes where the walk stopped
-        if (places.FirstOrDefault(p => p.Editable) is not { } place)
-            return Refuse(logErrors, out failure, CommandFailure.NoPlace, $"can't add {name}, no Editable Commands block fits it");
-
-        var send = new SendChatMessageAction(); // commands answer the message that asked
-        send.Message.SetText(text);
-        var bindable = new BindableModel();
-        bindable.TryAddBlock(send);
-
-        (place.Row ?? place.Block.Rows.AddRow(place.Remaining)).Target.TryBind(bindable);
-        return true;
+        if (Root == null) return null;
+        var block = BlocksUnder(Root.Block).OfType<CommandTableChatBlock>()
+            .FirstOrDefault(b => string.Equals(b.Table.Trim(), table.Trim(), StringComparison.OrdinalIgnoreCase));
+        return block == null ? null : CommandPrefix(block);
     }
 
 
 
-    // changes what a command replies, only if all it does is send one typed message (anything more is edited in the app)
-    public bool TryEditCommand(string command, string response, out CommandFailure failure, bool logErrors = true)
+    // what's typed before a command this block answers, null if it isn't in the tree in use
+    public string? CommandPrefix(CommandTableChatBlock block)
     {
-        if (!TryCheckCommand(command, "edit", logErrors, out failure, out var name)) return false;
-
-        var text = response.Trim();
-        if (text == "") return Refuse(logErrors, out failure, CommandFailure.Invalid, $"can't edit {name}, no response");
-
-        if (!TryFindEditableRow(name, "edit", logErrors, out failure, out _, out var row)) return false;
-
-        if (row.Target.Bindable!.Root.Blocks is not [SendChatMessageAction send] || send.Message.BlockSlot.Block != null)
-            return Refuse(logErrors, out failure, CommandFailure.NotSimple, $"can't edit {name}, not just a message");
-
-        send.Message.SetText(text);
-        return true;
+        if (Root == null) return null;
+        if (LeadsTo(Root.Block, block)) return "";
+        return FindPath(target => LeadsTo(target.Child.Block, block)) is { } path ? PathText(path) : null;
     }
 
 
 
-    public bool TryDeleteCommand(string command, out CommandFailure failure, bool logErrors = true)
+    // whether this whole command (e.g. "!quote") is a row of the tree that leads somewhere (a binding, or blocks that
+    // continue it, like "!so {target}"): a command of the tree's own, never a custom one
+    public bool IsTreeCommand(string command)
     {
-        if (!TryCheckCommand(command, "delete", logErrors, out failure, out var name)) return false;
-        if (!TryFindEditableRow(name, "delete", logErrors, out failure, out var block, out var row)) return false;
-
-        block.Rows.RemoveRow(row);
-        return true;
+        var text = command.Trim();
+        return Root != null && text != "" && FindCommandRows(Root.Block, text).Any(row => !row.Target.IsEmpty);
     }
+
 
 
 
@@ -467,75 +443,46 @@ public class ChatbotComponentModel : ModelBase
 
 
 
-    private bool Refuse(bool logErrors, out CommandFailure failure, CommandFailure reason, string message)
+    // a chat block and every one under it, in tree order
+    private static IEnumerable<BlockModel> BlocksUnder(BlockModel? block)
     {
-        _commandError = message;
-        if (logErrors) AppLog.WriteError(message);
-        failure = reason;
-        return false;
+        if (block == null) yield break;
+        yield return block;
+
+        IEnumerable<BlockModel?> next = block is TryAllChatBlock tryAll ? tryAll.Children.Blocks : TargetsOf(block).Select(t => t.Child.Block);
+        foreach (var child in next)
+            foreach (var inner in BlocksUnder(child)) yield return inner;
     }
 
 
 
-    // the command trimmed (one word, the whole command, e.g. "!hello"), refused without a chat config
-    private bool TryCheckCommand(string command, string verb, bool logErrors, out CommandFailure failure, out string name)
+    // the bind boxes right under a chat block (its rows', its own, or its children's), not deeper
+    private static IEnumerable<ChatTarget> TargetsOf(BlockModel block) => block switch
     {
-        name = command.Trim();
-
-        if (Root == null) return Refuse(logErrors, out failure, CommandFailure.Invalid, $"can't {verb} {name}, no chat config");
-        if (name == "") return Refuse(logErrors, out failure, CommandFailure.Invalid, $"can't {verb} command, no name");
-        if (name.Any(char.IsWhiteSpace)) return Refuse(logErrors, out failure, CommandFailure.Invalid, $"can't {verb} {name}, must be one word");
-        if (ChatText.TryGetRegex(name, out _)) return Refuse(logErrors, out failure, CommandFailure.Invalid, $"can't {verb} {name}, slashes make it a regex");
-
-        failure = CommandFailure.None;
-        return true;
-    }
+        MatchTextChatBlock match => match.Rows.Rows.Select(row => row.Target),
+        FilterChatBlock filter => [filter.Target],
+        ParameterChatBlock parameter => [parameter.Target],
+        TryAllChatBlock tryAll => tryAll.Children.Blocks.SelectMany(TargetsOf),
+        _ => [],
+    };
 
 
 
-    // the command's row (and the Match Text it's in): the first one in the tree, which has to run a binding (a row that
-    // leads into more blocks isn't one command, so it counts as not found) and be inside an Editable Commands block
-    private bool TryFindEditableRow(string name, string verb, bool logErrors, out CommandFailure failure,
-        out MatchTextChatBlock block, out MatchTextRow row)
-    {
-        var place = FindCommandPlaces(Root!.Block, name, false).FirstOrDefault(p => p.Row != null && !p.Row.Target.IsEmpty);
-        block = place?.Block!;
-        row = place?.Row!;
-        if (place == null)
-            return Refuse(logErrors, out failure, CommandFailure.NotFound, $"can't {verb} {name}, not found");
-        if (row.Target.Bindable == null)
-            return Refuse(logErrors, out failure, CommandFailure.NotFound, $"can't {verb} {name}, not a single command");
-        if (!place.Editable)
-            return Refuse(logErrors, out failure, CommandFailure.NotEditable, $"can't {verb} {name}, not in an Editable Commands block");
-
-        failure = CommandFailure.None;
-        return true;
-    }
-
-
-
-    // where a command's text leads in the tree, in tree order: a row that is the whole command (Row), or, inside an
-    // Editable Commands block, a Match Text the walk reached with nothing more for it (Row null: adding it goes there,
-    // as Remaining, e.g. "hello" after a "!" row). Deeper places come before the Match Text they're under.
-    // Walks down plain text rows like matching does (case ignored, e.g. "!lurk" through a "!" row into the block after
-    // it, then its "lurk" row; "lu" isn't a prefix of "lurk", it would cut the word in half), through // rows (they
-    // match nothing), filters and Try All. Other /regex/ rows and Parse Parameters are never walked into
-    private sealed record CommandPlace(MatchTextChatBlock Block, string Remaining, MatchTextRow? Row, bool Editable);
-
-
-
-    private static IEnumerable<CommandPlace> FindCommandPlaces(BlockModel? block, string command, bool editable)
+    // the rows a command's whole text leads to, in tree order: walks down plain text rows like matching does (case
+    // ignored, e.g. "!lurk" through a "!" row into the block after it, then its "lurk" row; "lu" isn't a prefix of
+    // "lurk", it would cut the word in half), through // rows (they match nothing), filters and Try All. Other /regex/
+    // rows and Parse Parameters are never walked into
+    private static IEnumerable<MatchTextRow> FindCommandRows(BlockModel? block, string command)
     {
         switch (block)
         {
             case MatchTextChatBlock match:
-                var inside = editable || match is EditableCommandsChatBlock;
                 foreach (var row in match.Rows.Rows.ToArray())
                 {
                     if (row.IsRegex)
                     {
                         if (ChatText.TryGetRegex(row.Pattern, out var body) && body == "")
-                            foreach (var place in FindCommandPlaces(row.Target.Child.Block, command, inside)) yield return place;
+                            foreach (var found in FindCommandRows(row.Target.Child.Block, command)) yield return found;
                         continue;
                     }
 
@@ -543,27 +490,38 @@ public class ChatbotComponentModel : ModelBase
                     if (text == "") continue;
                     if (string.Equals(text, command, StringComparison.OrdinalIgnoreCase))
                     {
-                        yield return new(match, command, row, inside);
+                        yield return row;
                         continue;
                     }
 
                     if (!command.StartsWith(text, StringComparison.OrdinalIgnoreCase) || !ChatText.EndsCleanly(command, text.Length, text)) continue;
-                    foreach (var place in FindCommandPlaces(row.Target.Child.Block, command[text.Length..], inside)) yield return place;
+                    foreach (var found in FindCommandRows(row.Target.Child.Block, command[text.Length..])) yield return found;
                 }
-
-                if (inside) yield return new(match, command, null, true);
                 break;
 
             case FilterChatBlock filter:
-                foreach (var place in FindCommandPlaces(filter.Target.Child.Block, command, editable)) yield return place;
+                foreach (var found in FindCommandRows(filter.Target.Child.Block, command)) yield return found;
                 break;
 
             case TryAllChatBlock tryAll:
                 foreach (var child in tryAll.Children.Blocks.ToArray())
-                    foreach (var place in FindCommandPlaces(child, command, editable)) yield return place;
+                    foreach (var found in FindCommandRows(child, command)) yield return found;
                 break;
         }
     }
+
+
+
+    // whether a block is this one, or reaches it without matching any text (through filters and Try All)
+    private static bool LeadsTo(BlockModel? block, BlockModel target) => block switch
+    {
+        null => false,
+        _ when block == target => true,
+        FilterChatBlock filter => LeadsTo(filter.Target.Child.Block, target),
+        TryAllChatBlock tryAll => tryAll.Children.Blocks.Any(child => LeadsTo(child, target)),
+        _ => false,
+    };
+
 
 
 

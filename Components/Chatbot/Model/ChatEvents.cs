@@ -7,11 +7,12 @@ namespace StreamAssist.Components.Chatbot.Model;
 
 
 
-// the stream events (not chat messages or redeems) that each get one binding, and the parameters every chatbot
+// the events that each get one binding (every chat message is one too; redeems have their own rows), and the parameters every chatbot
 // trigger gets (shown in the editor's Parameters list). ChatEventManager and TwitchEvent build the real parameters
 // from twitch, the Sample... methods build the same ones for the test panels (the engine tests check they all match)
 public static class ChatEvents
 {
+    public const string ChatMessage = "chatMessage"; // every message in your chat, after the chat tree has had it
     public const string Follow = "follow";
     public const string Sub = "sub"; // new subs and shared resubs (gifted subs are left to Gift Subs)
     public const string GiftSubs = "giftSubs";
@@ -20,6 +21,8 @@ public static class ChatEvents
     public const string WatchStreak = "watchStreak"; // a viewer shared their watch streak in chat
     public const string StreamOnline = "streamOnline";
     public const string StreamOffline = "streamOffline";
+    public const string AdStarted = "adStarted";
+    public const string AdEnded = "adEnded"; // twitch doesn't send one: it's the start plus the ad's length (ChatEventManager)
     public const string AppStarted = "appStarted"; // once per launch, after the startup connection attempts (AppStartedManager)
 
 
@@ -32,6 +35,7 @@ public static class ChatEvents
     // in the order they're shown
     public static readonly IReadOnlyList<(string Key, string Name)> All =
     [
+        (ChatMessage, "Chat Message"),
         (Follow, "Follow"),
         (Sub, "Sub"),
         (GiftSubs, "Gift Subs"),
@@ -40,6 +44,8 @@ public static class ChatEvents
         (WatchStreak, "Watch Streak"),
         (StreamOnline, "Stream Online"),
         (StreamOffline, "Stream Offline"),
+        (AdStarted, "Ad Started"),
+        (AdEnded, "Ad Ended"),
         (AppStarted, "App Started"),
     ];
 
@@ -103,6 +109,7 @@ public static class ChatEvents
     // the parameters a stream event's binding gets
     public static IReadOnlyList<ParameterInfo> Parameters(string key) => key switch
     {
+        ChatMessage => Chat,
         Follow => [.. User("the follower"), .. Common],
         Sub =>
         [
@@ -139,6 +146,12 @@ public static class ChatEvents
             new("message", ValueKind.Text, "what they typed with it (empty if nothing)", "hello chat"),
             .. Common,
         ],
+        AdStarted or AdEnded =>
+        [
+            new("seconds", ValueKind.Int, "how long the ad break is", "90"),
+            new("automatic", ValueKind.Bool, "true if twitch started it on its own (ads scheduled in the Ads Manager), false if you or an editor ran it"),
+            .. Common,
+        ],
         AppStarted => [new("timestamp", ValueKind.Text, "when it started, e.g. 2026-10-28 18:30:00", "2026-01-01 18:30:00")],
         _ => Common,
     };
@@ -148,6 +161,8 @@ public static class ChatEvents
     // made-up parameters for testing a binding without twitch: amount is used as months/count/bits/viewers/cost, text as message/input
     public static Dictionary<string, string> SampleParameters(string? key, string user, string amount, string tier, string text, string? reward = null)
     {
+        if (key == ChatMessage) return SampleChatParameters(user, text, isModerator: false, isVip: false, isSubscriber: false);
+
         var login = user.ToLowerInvariant().Replace(" ", "");
         var parameters = new Dictionary<string, string>
         {
@@ -184,6 +199,11 @@ public static class ChatEvents
 
             case Raid:
                 parameters["viewers"] = amount;
+                break;
+
+            case AdStarted or AdEnded:
+                parameters["seconds"] = amount;
+                parameters["automatic"] = "false";
                 break;
 
             case WatchStreak:

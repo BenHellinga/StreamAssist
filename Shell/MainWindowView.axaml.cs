@@ -1,5 +1,6 @@
 using Avalonia.Input.Platform;
 using StreamAssist.Components.Blocks.UI;
+using StreamAssist.Core.Dragging;
 using System.Threading.Tasks;
 using System;
 using Avalonia;
@@ -30,6 +31,7 @@ public partial class MainWindowView : Window
 
         AddHandler(PointerPressedEvent, OnBackgroundPointerPressed, RoutingStrategies.Tunnel);
         AddHandler(DragDrop.DragOverEvent, OnTabDragOver, handledEventsToo: true);
+        DragAutoScroll.Attach(this); // a drag held near a scroll viewer's top or bottom scrolls it (no wheel during a drag)
         AddHandler(KeyDownEvent, OnUndoKeyDown, RoutingStrategies.Tunnel);
 
         // copy / paste go through the system clipboard; something copied elsewhere shows once the app has focus again

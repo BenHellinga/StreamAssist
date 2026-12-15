@@ -20,6 +20,7 @@ namespace StreamAssist.Components.CSharp.Api;
 public sealed class ScriptApi(TriggerContext context) : IScriptApi
 {
     private TwitchScriptApi? _twitch;
+    private CommandsScriptApi? _commands;
     private ObsScriptApi? _obs;
     private SpotifyScriptApi? _spotify;
     private DiscordScriptApi? _discord;
@@ -36,6 +37,7 @@ public sealed class ScriptApi(TriggerContext context) : IScriptApi
     public TriggerContext Context => context;
 
     public ITwitch Twitch => _twitch ??= new(context);
+    public ICommands Commands => _commands ??= new(context);
     public IObs Obs => _obs ??= new(context);
     public ISpotify Spotify => _spotify ??= new(context);
     public IDiscord Discord => _discord ??= new(context);
@@ -51,6 +53,7 @@ public sealed class ScriptApi(TriggerContext context) : IScriptApi
 
     // the typed versions, for blocks (they reach a few things scripts don't need, e.g. a run's TriggerContext)
     public TwitchScriptApi TwitchApi => (TwitchScriptApi)Twitch;
+    public CommandsScriptApi CommandsApi => (CommandsScriptApi)Commands;
     public ObsScriptApi ObsApi => (ObsScriptApi)Obs;
     public SpotifyScriptApi SpotifyApi => (SpotifyScriptApi)Spotify;
     public DiscordScriptApi DiscordApi => (DiscordScriptApi)Discord;

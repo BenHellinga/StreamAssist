@@ -1,0 +1,49 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="StreamAssist.Components.Chatbot.UI.CommandTableView"
+             x:DataType="ui:CommandTableViewModel"
+
+             xmlns:ui="using:StreamAssist.Components.Chatbot.UI"
+             xmlns:s="using:StreamAssist.Styles">
+
+    <!-- a row per custom command: name | who may use it | response | −, then an empty box that adds one. Every box
+         applies when it's left (CommitOnLeave) -->
+
+    <StackPanel Spacing="{DynamicResource SmallVerticalGap}" Margin="{s:Gap PadBelow}">
+
+        <ItemsControl ItemsSource="{Binding Rows}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <StackPanel Spacing="{DynamicResource SmallVerticalGap}"/>
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:CommandRowViewModel">
+                    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="{DynamicResource SmallHorizontalGap}" Margin="{s:Gap PadLeft}">
+
+                        <TextBox Grid.Column="0" Classes="Commit" DataContext="{Binding Command}" Text="{Binding Text}" VerticalAlignment="Top"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding Levels}" SelectedItem="{Binding Level}" VerticalAlignment="Top"
+                                  MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <TextBox Grid.Column="2" Classes="Commit" DataContext="{Binding Response}" Text="{Binding Text}" VerticalAlignment="Top"
+                                 PlaceholderText="{Binding Placeholder}" TextWrapping="Wrap"
+                                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+                        <Button Grid.Column="3" Classes="Square Small" Content="－" Command="{Binding RemovePressedCommand}" VerticalAlignment="Center"/>
+
+                    </Grid>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <TextBox Classes="Commit" DataContext="{Binding NewCommand}" Text="{Binding Text}"
+                 Classes.New="{Binding Text, Converter={x:Static StringConverters.IsNullOrEmpty}}" PlaceholderText="{Binding Placeholder}"
+                 HorizontalAlignment="Left" Margin="{s:Gap PadLeft}"
+                 MinWidth="{DynamicResource ControlMinWidth}" MaxWidth="{DynamicResource ControlMaxWidth}"/>
+
+    </StackPanel>
+
+</UserControl>

@@ -13,7 +13,7 @@ namespace StreamAssist.Components.Dashboard.Model;
 // what a dock shows (the dock list's cards, in this order), saved by name. Blank is an empty spot a copied dock is
 // pasted into (it takes the blank's place)
 [JsonConverter(typeof(JsonStringEnumConverter<DockKind>))]
-public enum DockKind { Console, Timer, Sound, Button, Indicator, Variable, Blank }
+public enum DockKind { Console, Timer, Sound, Button, Indicator, Variable, Blank, ChatCursor } // ChatCursor: only the built-in one
 
 
 
@@ -66,7 +66,7 @@ public sealed class DockModel : IDisposable
     [JsonIgnore] public TimersModel Timers => _timers; // a timer dock's running timers
     [JsonIgnore] public SoundsModel Sounds => _sounds; // a sound dock's playing and waiting sounds
     [JsonIgnore] public bool IsDisabled => _isDisabled;
-    [JsonIgnore] public bool CanDisable => _kind != DockKind.Blank && _id != AppConsoleId; // the app console always shows its failures
+    [JsonIgnore] public bool CanDisable => _kind is not (DockKind.Blank or DockKind.ChatCursor) && _id != AppConsoleId; // the app console always shows its failures, the cursor only shows
     [JsonIgnore] public bool IsBuiltIn => IsBuiltInId(_id); // the app's own (Timers, TTS, Sounds): can't be renamed or deleted
 
 
@@ -185,11 +185,13 @@ public sealed class DockModel : IDisposable
     // built-in docks: the app has one of each, whatever dashboard config is in use, so what's sent to them with no dock
     // named (a timer, speech, a sound) always has somewhere to go. Any config's layout can show one (once), taking it
     // off the layout only hides it. TTS plays one at a time, Sounds all at once (each can be changed, like any sound dock).
-    // App Console shows the app console's lines (the same ones; it can't be turned off, Dock Message can't write to it)
+    // App Console shows the app console's lines (the same ones; it can't be turned off, Dock Message can't write to it),
+    // Chat Cursor the chat cursor (Twitch.ChatCursor)
     public const string TimersId = "builtin-timers";
     public const string TtsId = "builtin-tts";
     public const string SoundsId = "builtin-sounds";
     public const string AppConsoleId = "builtin-app-console";
+    public const string ChatCursorId = "builtin-chat-cursor";
 
     public static readonly IReadOnlyList<(string Id, string Name, DockKind Kind, bool WaitUntilDone)> BuiltIns =
     [
@@ -197,6 +199,7 @@ public sealed class DockModel : IDisposable
         (TtsId, "TTS", DockKind.Sound, true),
         (SoundsId, "Sounds", DockKind.Sound, false),
         (AppConsoleId, "App Console", DockKind.Console, true),
+        (ChatCursorId, "Chat Cursor", DockKind.ChatCursor, false),
     ];
 
     public static bool IsBuiltInId(string? id) => BuiltIns.Any(b => b.Id == id);
@@ -263,6 +266,7 @@ public sealed class DockModel : IDisposable
         DockKind.Indicator => "Indicators",
         DockKind.Variable => "Variables",
         DockKind.Blank => "Blank",
+        DockKind.ChatCursor => "Chat Cursor",
         _ => kind.ToString(),
     };
 

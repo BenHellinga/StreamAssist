@@ -23,6 +23,7 @@ public sealed class TwitchEvent(string type, JsonElement data, DateTimeOffset ti
     public const string Follow = "channel.follow";
     public const string StreamOnline = "stream.online";
     public const string StreamOffline = "stream.offline";
+    public const string AdBreakBegin = "channel.ad_break.begin";
 
 
 

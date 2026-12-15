@@ -82,7 +82,7 @@ public partial class ChatCommandsViewModel : ViewModelBase
 
 
     // treated like a real message: it goes in the chat history (so scripts reading chat, e.g. Twitch.RecentMessages, see
-    // it, with its own message id), then through the chat tree (the bot's own messages are the only ones skipped for real).
+    // it, with its own message id), then through the chat tree and the Chat Message event (the bot's own messages are the only ones skipped for real).
     // It's typed in your own chat (once you're connected), so From Channel blocks let it through like yours
     [RelayCommand] private void OnSendTestPressed()
     {
@@ -93,8 +93,7 @@ public partial class ChatCommandsViewModel : ViewModelBase
             parameters["channel"] = parameters["fromChannel"] = channel;
             parameters["channelLogin"] = parameters["fromChannelLogin"] = channel;
         }
-        _model.ChatHistory.Add(parameters);
-        var ran = _model.TryMatchMessage(new ChatMatchState(TestMessage, 0, parameters));
+        var ran = _model.ReceiveChatMessage(parameters);
         TestResult = ran ? "Sent, ran a command" : "Sent, no command matched";
     }
 

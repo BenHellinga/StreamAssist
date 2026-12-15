@@ -47,7 +47,7 @@ public partial class DockPaletteViewModel : ViewModelBase, IListSearch
     {
         _model = model;
         _hasConfig = _model.Config != null;
-        Cards = Enum.GetValues<DockKind>().Select(k => new DockCardViewModel(k)).ToList();
+        Cards = Enum.GetValues<DockKind>().Where(k => k != DockKind.ChatCursor).Select(k => new DockCardViewModel(k)).ToList(); // only built-in
         BuiltInCards = _model.BuiltInDocks.Select(d => new BuiltInDockCardViewModel(_model, d)).ToList();
         BuiltInSection = new("Built-in", "BuiltInDocks", BuiltInCards);
         _searchText = "";

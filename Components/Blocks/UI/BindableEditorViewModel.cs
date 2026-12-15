@@ -53,8 +53,9 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
     [ObservableProperty] private string _emptyText; // shown when nothing is being edited, e.g. "No key selected"
     [ObservableProperty] private IReadOnlyList<ParameterInfo> _parameters; // what Get Parameter can read here
     [ObservableProperty] private bool _isParametersOpen; // the Parameters list is expanded (stays open between bindings)
-    [ObservableProperty] private GridLength _blockListWidth; // bound two-way to the block list column
-    [ObservableProperty] private bool _isCSharp; // the binding runs its C# script: the panel shows the script's controls, not blocks
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(BlockListColumnWidth))] private GridLength _blockListWidth; // the block list's width, kept while it's hidden
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(BlockListColumnWidth), nameof(BlockListMinWidth))]
+    private bool _isCSharp; // the binding runs its C# script: the panel shows the script's controls, not blocks
     [ObservableProperty] private string _output; // the script's compiles, Prints and errors this session, e.g. "[14:02:11] compiled"
     [ObservableProperty] private string _loopLimitInput; // the script's limits in seconds, "Off" for none (applied on leave)
     [ObservableProperty] private string _runLimitInput;
@@ -131,9 +132,10 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
 
     // starts editing a fresh unsaved binding for something with no binding yet, its first change that leaves it
     // with a block calls saveDraft (e.g. bind it to the key), which returns false if it couldn't (it stays a draft)
-    // keys start with an On Pressed (they have a press and a release), things that just fire once start empty
+    // it starts as C# with no script yet (Open in VS Code makes one, which saves it); Switch to Blocks shows an On
+    // Pressed for keys (they have a press and a release), nothing for things that just fire once
     public void ShowDraft(string label, Func<BindableModel, bool> saveDraft, IReadOnlyList<ParameterInfo>? parameters = null, bool startWithOnPressed = true) =>
-        Show(startWithOnPressed ? BindableModel.CreateDefault() : new BindableModel(), label, parameters, saveDraft);
+        Show(BindableModel.CreateCSharpDraft(startWithOnPressed), label, parameters, saveDraft);
 
 
 
@@ -214,6 +216,9 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
     // opens the script in VS Code (written from the template again if its file has gone)
     [RelayCommand] private void OnOpenScriptPressed()
     {
+        if (_bindable is not { IsCSharp: true }) return;
+
+        _bindable.EnsureScriptId(); // a new binding's first script (a draft is saved by it)
         if (_bindable?.ScriptId is not { } id) return;
         if (GlobalContext.ScriptManager is not { } scripts)
         {
@@ -271,6 +276,20 @@ public partial class BindableEditorViewModel : ViewModelBase, ICommitOnLeave
         if (_labelBlocker.IsBlocked()) return;
         _bindable?.SetLabel(value);
     }
+
+
+
+    // the block list column, bound two-way: no room at all while the script is picked (blocks have nowhere to go there),
+    // the saved width again on switching back
+    public GridLength BlockListColumnWidth
+    {
+        get => IsCSharp ? new GridLength(0) : BlockListWidth;
+        set { if (!IsCSharp) BlockListWidth = value; }
+    }
+
+
+
+    public double BlockListMinWidth => IsCSharp ? 0 : 100;
 
 
 

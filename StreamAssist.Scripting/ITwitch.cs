@@ -52,6 +52,17 @@ public interface ITwitch
     /// <summary>The last 100 chat messages since the app started, oldest first (ones the app removed are kept, <see cref="ChatMessage.IsDeleted"/>).</summary>
     IReadOnlyList<ChatMessage> RecentMessages { get; }
 
+    /// <summary>
+    /// Every chat message from now on, as it arrives (after the chat tree and the Chat Message event have had it), until
+    /// the run ends, e.g. <c>await foreach (var message in Twitch.ChatMessagesAsync()) { ... }</c>. Messages that arrive
+    /// while the loop is busy wait their turn (up to 500). Waiting for one doesn't count toward the loop limit.
+    /// </summary>
+    IAsyncEnumerable<ChatMessage> ChatMessagesAsync();
+
+    /// <summary>The chat cursor: a message picked in recent chat by moving through it (e.g. from keys), shown on the
+    /// built-in Chat Cursor dock, for acting on that message or its chatter.</summary>
+    IChatCursor ChatCursor { get; }
+
 
 
     // moderation
@@ -159,24 +170,6 @@ public interface ITwitch
     /// created a reward change it: create it with New redeem in the Events tab.
     /// </summary>
     Task UpdateRewardAsync(string reward, RewardChanges changes);
-
-
-
-    // chat commands (the Editable Commands blocks)
-
-
-
-    /// <summary>
-    /// Adds a command that replies with <paramref name="response"/> to the first Editable Commands block it fits.
-    /// Throws a <see cref="ChatCommandException"/> if it already exists or nothing fits it.
-    /// </summary>
-    void AddCommand(string command, string response);
-
-    /// <summary>Changes what a command in an Editable Commands block replies (only one that just sends a message).</summary>
-    void EditCommand(string command, string response);
-
-    /// <summary>Deletes a command from an Editable Commands block.</summary>
-    void DeleteCommand(string command);
 }
 
 
@@ -215,8 +208,20 @@ public sealed record ChatMessage(IReadOnlyDictionary<string, string> Parameters)
     /// <summary>The chatter's login name.</summary>
     public string UserLogin => Get("userLogin");
 
+    /// <summary>The chatter's twitch id.</summary>
+    public string UserId => Get("userId");
+
     /// <summary>The whole message.</summary>
     public string Text => Get("message");
+
+    /// <summary>The message without its Twitch emotes (other sites' emotes, e.g. 7TV, stay).</summary>
+    public string TextWithoutEmotes => Get("messageText");
+
+    /// <summary>The reward's id if it was sent with a redeem that asks for text, "" if not.</summary>
+    public string RewardId => Get("rewardId");
+
+    /// <summary>Whether it was typed in your own chat (not another channel's in a shared chat).</summary>
+    public bool IsFromThisChannel => Get("fromChannelId") == Get("channelId");
 
     /// <summary>Whether it was the chatter's first message this stream (since it went live, or since the app started).</summary>
     public bool IsFirstMessage => Get("isFirstMessage") == "true";
@@ -289,9 +294,35 @@ public sealed class RewardChanges
 
 
 
-/// <summary>A chat command couldn't be added, changed or deleted; <see cref="ChatReply"/> is a short reason for chat.</summary>
-public sealed class ChatCommandException(string message, string? chatReply) : StreamAssistException(message)
+/// <summary>
+/// A cursor on recent chat (<see cref="ITwitch.RecentMessages"/>), shown on the built-in Chat Cursor dock. At the newest
+/// message it follows chat; moved back, it stays on its message as chat goes on. Your own messages and ones the app
+/// removed are skipped. Moving it is all it does: what to do with <see cref="Selected"/> (delete it, time out its chatter,
+/// shout them out, ...) is up to the script.
+/// </summary>
+public interface IChatCursor
 {
-    /// <summary>A short reason to tell chat (e.g. "command already exists"), null for a mistake in the command itself.</summary>
-    public string? ChatReply { get; } = chatReply;
+    /// <summary>The message it's on, null if there are no messages yet.</summary>
+    ChatMessage? Selected { get; }
+
+    /// <summary>How many messages back from the newest it is (0: following chat).</summary>
+    int Back { get; }
+
+    /// <summary>One message older.</summary>
+    void Older();
+
+    /// <summary>One message newer (the newest: following chat again).</summary>
+    void Newer();
+
+    /// <summary>The newest message of the chatter who talked before this one's did (each chatter once, however much they said).</summary>
+    void OlderUser();
+
+    /// <summary>The newest message of the chatter who talked after this one's did (the newest chatter: following chat).</summary>
+    void NewerUser();
+
+    /// <summary>Back to the newest message, following chat.</summary>
+    void Follow();
+
+    /// <summary>A line shown on the dock under the message until the cursor moves, e.g. "Ban them? Press again"; "" clears it.</summary>
+    void ShowNote(string note);
 }

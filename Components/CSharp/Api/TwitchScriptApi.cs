@@ -23,7 +23,6 @@ public sealed class TwitchScriptApi(TriggerContext context) : ScriptApiPart(cont
 
 
     private static ChatbotManager Chatbot => Need(GlobalContext.ChatbotManager, "chatbot");
-    private static ChatbotComponentModel Model => Need(GlobalContext.ChatbotComponentModel, "chatbot");
 
 
 
@@ -74,6 +73,32 @@ public sealed class TwitchScriptApi(TriggerContext context) : ScriptApiPart(cont
         if (id == "" || id == "{messageId}") throw Error("no message id, only chat has one");
         if (!await chatbot.TryDeleteChatMessageAsync(id, Token)) throw Logged("the message wasn't deleted");
     });
+
+
+
+    // listens from the first message asked for until the run ends (or the loop stops asking): the model raises each one on
+    // the UI thread, the run reads them in its own time
+    public async IAsyncEnumerable<ChatMessage> ChatMessagesAsync()
+    {
+        var model = Need(GlobalContext.ChatbotComponentModel, "chatbot");
+        var waiting = System.Threading.Channels.Channel.CreateBounded<ChatMessage>(
+            new System.Threading.Channels.BoundedChannelOptions(500) { FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest });
+        void OnMessage(IReadOnlyDictionary<string, string> parameters) => waiting.Writer.TryWrite(new ChatMessage(new Dictionary<string, string>(parameters)));
+
+        UiThread.Run(() => model.ChatMessageReceived += OnMessage);
+        try
+        {
+            while (true) yield return await waiting.Reader.ReadAsync(Token); // the run ending cancels it, like any wait
+        }
+        finally
+        {
+            UiThread.Post(() => model.ChatMessageReceived -= OnMessage);
+        }
+    }
+
+
+
+    public IChatCursor ChatCursor => new ChatCursorScriptApi(Context);
 
 
 
@@ -310,45 +335,5 @@ public sealed class TwitchScriptApi(TriggerContext context) : ScriptApiPart(cont
     public Task UpdateRewardAsync(string reward, RewardChanges changes) => UiThread.RunAsync(async () =>
     {
         if (!await Chatbot.TryUpdateRewardAsync(reward, changes, Token)) throw Logged($"reward '{reward}' wasn't changed");
-    });
-
-
-
-    // chat commands: refused ones throw with the model's reason, and a short one for chat
-
-
-
-    public void AddCommand(string command, string response) => UiThread.Run(() =>
-    {
-        var model = Model;
-        if (!model.TryAddCommand(command, response, out var failure, logErrors: false)) throw CommandRefused(model, failure);
-    });
-
-
-
-    public void EditCommand(string command, string response) => UiThread.Run(() =>
-    {
-        var model = Model;
-        if (!model.TryEditCommand(command, response, out var failure, logErrors: false)) throw CommandRefused(model, failure);
-    });
-
-
-
-    public void DeleteCommand(string command) => UiThread.Run(() =>
-    {
-        var model = Model;
-        if (!model.TryDeleteCommand(command, out var failure, logErrors: false)) throw CommandRefused(model, failure);
-    });
-
-
-
-    private static ChatCommandException CommandRefused(ChatbotComponentModel model, CommandFailure failure) => new(model.CommandError, failure switch
-    {
-        CommandFailure.NotFound => "command not found",
-        CommandFailure.AlreadyExists => "command already exists",
-        CommandFailure.NotSimple => "could not edit command",
-        CommandFailure.NotEditable => "command can't be edited",
-        CommandFailure.NoPlace => "command can't be added",
-        _ => null, // a typo in the command itself (no name, no response) gets no reply
     });
 }

@@ -184,6 +184,16 @@ internal static partial class EngineChecks
             var blocksOnly = System.Text.Json.JsonSerializer.Serialize(new BindableModel());
             Check("scripts: a blocks binding saves no mode or script", !blocksOnly.Contains("mode") && !blocksOnly.Contains("script"));
 
+            // a new binding starts as C# with no script: nothing to save until its script is first opened
+            var draft = BindableModel.CreateCSharpDraft(withOnPressed: true);
+            var draftChanges = 0; draft.Changed += () => draftChanges++;
+            Check("new binding: C#, no script, nothing to save yet", draft.IsCSharp && draft.ScriptId == null && draft.Root.Blocks.Count == 1 && draftChanges == 0);
+            draft.EnsureScriptId();
+            var draftId = draft.ScriptId;
+            draft.EnsureScriptId();
+            Check("new binding: opening it picks its script once (a change, so a draft saves)", draftId != null && draft.ScriptId == draftId && draftChanges == 1 && draft.HasContent);
+            draft.Dispose();
+
             // the template's namespace follows the copy's id
             var fresh = new BindableModel();
             fresh.SwitchToCSharp();

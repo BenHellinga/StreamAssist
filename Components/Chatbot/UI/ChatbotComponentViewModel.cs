@@ -3,6 +3,7 @@ using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.Blocks.UI;
+using StreamAssist.Components.Chatbot.ChatBlocks;
 using StreamAssist.Components.Chatbot.Model;
 using StreamAssist.Core.Mvvm;
 using StreamAssist.Shell;
@@ -93,6 +94,7 @@ public partial class ChatbotComponentViewModel : ViewModelBase, IShownPage
         // registered per tab rather than once, because bind boxes show their command and so need this model
         BlockViewModel.RegisterSlotViewModel<MatchTextRowList>(rows => new MatchTextRowListViewModel(rows, _model));
         BlockViewModel.RegisterSlotViewModel<ChatTarget>(target => new ChatTargetViewModel(target, _model));
+        BlockViewModel.RegisterSlotViewModel<CommandTableRows>(rows => new CommandTableViewModel(rows, _model));
         SlotTags.RegisterKind("Chat Block", typeof(ChatBlock)); // the chat list's type filter
 
         _page = CreatePage();

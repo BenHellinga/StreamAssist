@@ -109,6 +109,9 @@ public abstract class StreamAssistScript
     /// <summary>Twitch: chat, moderation, stream info, polls, predictions, clips, channel point rewards.</summary>
     protected ITwitch Twitch => Current.Api.Twitch;
 
+    /// <summary>Chat commands: who may use them, custom commands, filling in a response's variables.</summary>
+    protected ICommands Commands => Current.Api.Commands;
+
     /// <summary>OBS: scenes, sources, filters, audio, outputs.</summary>
     protected IObs Obs => Current.Api.Obs;
 
@@ -159,6 +162,7 @@ public interface IScriptRun
 public interface IScriptApi
 {
     ITwitch Twitch { get; }
+    ICommands Commands { get; }
     IObs Obs { get; }
     ISpotify Spotify { get; }
     IDiscord Discord { get; }

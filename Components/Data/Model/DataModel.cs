@@ -373,6 +373,25 @@ public class DataModel : ModelBase
 
 
 
+    // puts a deleted row back with its own id and values (undo): in id order, its values fitted to the columns the table
+    // has now. Refused if the table's gone or the id is taken again
+    public bool TryRestoreRow(TableModel table, TableRow row)
+    {
+        if (!_tables.Contains(table)) return Refuse($"can't restore row {row.Id}, its table was deleted");
+        if (table.FindRow(row.Id) != null) return Refuse($"can't restore {table.Name} row {row.Id}, the id is taken");
+
+        foreach (var column in row.Columns.Where(c => table.FindColumn(c) == null).ToList()) row.Remove(column);
+        foreach (var column in table.ColumnList.Where(c => !row.Has(c.Name))) row.Set(column.Name, column.Kind == ValueKind.Text ? "" : null);
+
+        var index = table.RowList.FindIndex(r => r.Id > row.Id);
+        table.RowList.Insert(index < 0 ? table.RowList.Count : index, row);
+        table.NextId = Math.Max(table.NextId, row.Id + 1);
+        RowAdded?.Invoke(table, row);
+        return true;
+    }
+
+
+
     // onlyIfEmpty: does nothing (and isn't an error) while any of its cells has a value
     public bool TryDeleteRow(string table, int id, bool onlyIfEmpty = false)
     {

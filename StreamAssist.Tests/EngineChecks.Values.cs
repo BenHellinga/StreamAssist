@@ -495,6 +495,8 @@ internal static partial class EngineChecks
         var streakKeys = await KeysFor("channel.chat.notification", """{"broadcaster_user_name":"Me","chatter_user_name":"W","chatter_user_login":"w","chatter_user_id":"3","notice_type":"watch_streak","message":{"text":"hi"},"watch_streak":{"streak_count":10,"channel_points_awarded":450}}""");
         var streakListed = ChatEvents.Parameters(ChatEvents.WatchStreak).Select(p => p.Name).ToHashSet();
         Check("watch streak gives all its listed parameters", streakKeys.Length > 0 && streakKeys.ToHashSet().SetEquals(streakListed));
+        var adKeys = await KeysFor("channel.ad_break.begin", """{"broadcaster_user_name":"Me","broadcaster_user_login":"me","broadcaster_user_id":"1","duration_seconds":"600","is_automatic":"true","started_at":"x"}""");
+        Check("ad started gives all its listed parameters", adKeys.ToHashSet().SetEquals(ChatEvents.Parameters(ChatEvents.AdStarted).Select(p => p.Name)));
         var otherNotice = await KeysFor("channel.chat.notification", """{"chatter_user_name":"W","notice_type":"announcement","message":{"text":"hi"}}""");
         Check("other chat notifications aren't a watch streak", otherNotice.Length == 0);
 

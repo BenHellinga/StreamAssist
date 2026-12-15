@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
+using Avalonia.Threading;
 using StreamAssist.Components.Chatbot.Model;
 
 namespace StreamAssist.Components.Chatbot.Background;
@@ -129,12 +131,36 @@ public class ChatEventManager : IDisposable
             case TwitchEvent.StreamOffline:
                 model.TryRunEvent(ChatEvents.StreamOffline, Parameters(e, null));
                 break;
+
+            // twitch only says when an ad break starts, so Ad Ended is run once its length has passed
+            case TwitchEvent.AdBreakBegin:
+                var ad = Parameters(e, null);
+                ad["seconds"] = e.GetString("duration_seconds") ?? "";
+                ad["automatic"] = IsTrue(e.GetString("is_automatic")) ? "true" : "false";
+                model.TryRunEvent(ChatEvents.AdStarted, ad);
+
+                if (int.TryParse(ad["seconds"], out var seconds))
+                    _ = RunAdEndedAsync(model, new(ad) { ["timestamp"] = "" }, seconds);
+                break;
         }
     }
 
 
 
     // helpers
+
+
+
+    // runs Ad Ended once the ad break is over, with its own timestamp
+    private static async Task RunAdEndedAsync(ChatbotComponentModel model, Dictionary<string, string> parameters, int seconds)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, seconds))).ConfigureAwait(false);
+        Dispatcher.UIThread.Post(() =>
+        {
+            parameters["timestamp"] = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            model.TryRunEvent(ChatEvents.AdEnded, parameters);
+        });
+    }
 
 
 

@@ -62,8 +62,9 @@ internal static partial class EngineChecks
         _failed = [];
 
         ValueErrors();
-        EditableCommands();
-        EditableCommandsUnderPrefix();
+        ChatTree();
+        CommandTables();
+        ChatMessagesAndCursor();
         PlainTextAndRegexRows();
         MathAndRewardSettings();
         ConnectionRows();

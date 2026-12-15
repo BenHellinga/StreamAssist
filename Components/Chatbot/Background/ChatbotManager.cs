@@ -65,6 +65,7 @@ public partial class ChatbotManager : IDisposable
         (TwitchEvent.Follow,            "2", me => new() { ["broadcaster_user_id"] = me, ["moderator_user_id"] = me }),
         (TwitchEvent.StreamOnline,      "1", me => new() { ["broadcaster_user_id"] = me }),
         (TwitchEvent.StreamOffline,     "1", me => new() { ["broadcaster_user_id"] = me }),
+        (TwitchEvent.AdBreakBegin,      "1", me => new() { ["broadcaster_user_id"] = me }),
     ];
 
 

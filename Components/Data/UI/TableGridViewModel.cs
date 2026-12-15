@@ -9,6 +9,7 @@ using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.Data.Model;
 using StreamAssist.Components.OutputConsole.Model;
 using StreamAssist.Core.Mvvm;
+using StreamAssist.Shell;
 
 namespace StreamAssist.Components.Data.UI;
 
@@ -143,6 +144,7 @@ public partial class TableGridViewModel : ViewModelBase, ICommitOnLeave
     public const string NotSorted = "↕";
 
     private readonly DataModel _model;
+    private readonly DataEdits _edits; // the grid's edits, undoable
     private readonly TableModel _table;
     private readonly Dictionary<int, RowViewModel> _rowViews; // every row's view (shown or filtered out), by id
     private string? _sortColumn; // null = by id
@@ -181,6 +183,7 @@ public partial class TableGridViewModel : ViewModelBase, ICommitOnLeave
     public TableGridViewModel(DataModel model, TableModel table)
     {
         _model = model;
+        _edits = new DataEdits(model, GlobalContext.UndoHistory);
         _table = table;
         _tableNameInput = table.Name;
         _newColumnName = "";
@@ -300,13 +303,15 @@ public partial class TableGridViewModel : ViewModelBase, ICommitOnLeave
 
 
 
-    // a new row goes at the end (even if the search or sort would put it elsewhere), so it's where it was just added
+    // a new row goes at the end (even if the search or sort would put it elsewhere), so it's where it was just added; a
+    // deleted one put back (undo) goes back in its place
     private void OnRowAdded(TableModel table, TableRow row)
     {
         if (table != _table) return;
         var view = CreateRow(row);
         _rowViews[row.Id] = view;
-        Rows.Add(view);
+        if (_table.Rows[^1] == row) Rows.Add(view);
+        else ShowRows();
         foreach (var header in Columns) header.RefreshWidestText();
     }
 
@@ -365,12 +370,7 @@ public partial class TableGridViewModel : ViewModelBase, ICommitOnLeave
     private bool AddRowWith(string column, string text, CellViewModel cell)
     {
         cell.Show("");
-        if (text.Trim() == "" || !_model.TryAddRow(_table.Name, out var row)) return false;
-
-        if (_model.TrySetValue(_table.Name, row.Id, column, text)) return true;
-
-        _model.TryDeleteRow(_table.Name, row.Id);
-        return false;
+        return text.Trim() != "" && _edits.TryAddRow(_table.Name, out _, (column, text));
     }
 
 
@@ -438,15 +438,16 @@ public partial class TableGridViewModel : ViewModelBase, ICommitOnLeave
             CellViewModel? cell = null;
             cell = new CellViewModel(Columns[i], Text(row.Get(column.Name)), text =>
             {
-                var ok = _model.TrySetValue(_table.Name, row.Id, column.Name, text);
+                using var _ = _edits.Group(); // clearing its last value deletes the row: one undo puts both back
+                var ok = _edits.TrySetValue(_table.Name, row.Id, column.Name, text);
                 cell!.Show(Text(row.Get(column.Name))); // refused: back to what's there; accepted: how the model keeps it (e.g. 5.0 → 5)
-                if (ok && text.Trim() == "") _model.TryDeleteRow(_table.Name, row.Id, onlyIfEmpty: true); // its last value was cleared
+                if (ok && text.Trim() == "") _edits.TryDeleteRow(_table.Name, row.Id, onlyIfEmpty: true); // its last value was cleared
                 return ok;
             });
             return cell;
         }).ToList();
 
-        return new RowViewModel(row.Id, cells, id => _model.TryDeleteRow(_table.Name, id));
+        return new RowViewModel(row.Id, cells, id => _edits.TryDeleteRow(_table.Name, id));
     }
 
 

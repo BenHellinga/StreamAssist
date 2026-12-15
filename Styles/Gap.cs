@@ -151,6 +151,9 @@ public static class SpacingRecipes
         ["SearchBoxWidth"] = "2*WN", // a list's search box: two minimum boxes wide (its type dropdown is one)
         ["TableHeaderLineMargin"] = "0,C,0,C", // the line under a table's column headers: C from them and from the first row
         ["SmallGapBelow"] = "0,0,0,SV", // a table row: SV to the next (or to the empty row after the last)
+        // a box sized to its content (a widget box) with its five corner buttons floating over its top right: its header
+        // row ends SH before them (they sit CG apart and CG in from the border, the row P inside the ring)
+        ["CornerButtonsRoom"] = "0,0,5*SB+5*CG+SH-L-P,0",
         ["SortNamePadding"] = "BT,0,CG+SB+SH+SB+SH,0", // a column name: room on the right for its two corner buttons
         ["CornerMargin"] = "CG,CG,CG,CG",
         ["SortButtonsMargin"] = "0,0,CG,0",

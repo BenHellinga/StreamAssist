@@ -35,6 +35,8 @@ using StreamAssist.Components.Blocks.Model;
 using StreamAssist.Components.Blocks.Containers;
 using StreamAssist.Components.Blocks.UI;
 
+using StreamAssist.Scripting;
+
 namespace StreamAssist.Tests;
 
 
@@ -73,9 +75,8 @@ internal static partial class EngineChecks
 
 
 
-    // a fresh config's Try All children: its Match Text and its Editable Commands
+    // a fresh config's Try All child: its Match Text
     private static MatchTextChatBlock Top(ChatbotComponentModel m) => (MatchTextChatBlock)((TryAllChatBlock)m.Root!.Block!).Children.Blocks[0];
-    private static EditableCommandsChatBlock Editable(ChatbotComponentModel m) => (EditableCommandsChatBlock)((TryAllChatBlock)m.Root!.Block!).Children.Blocks[1];
 
 
 
@@ -83,11 +84,9 @@ internal static partial class EngineChecks
 
 
 
-    // ---- editable commands, two roots, Has Permission (on the main thread, errors are counted) ----
-    private static void EditableCommands()
+    // ---- the chat tree: two roots, Has Permission, Try All, Is User, configs ----
+    private static void ChatTree()
     {
-        int Errors() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.Count(l => l.Contains("] error - ")); }
-        string LastError() { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); return AppLog.Lines.Last(l => l.Contains("] error - ")); }
         BindableModel Bind(BlockModel root) { var b = new BindableModel(); b.TryAddBlock(root); return b; }
         Dictionary<string, string> Chat(bool mod = false, bool vip = false, bool sub = false, bool broadcaster = false)
         {
@@ -96,21 +95,19 @@ internal static partial class EngineChecks
             return p;
         }
 
-        // a fresh config's tree: Try All [Match Text, Editable Commands]
+        // a fresh config's tree: Try All [Match Text], and a second Match Text added after it
         // top: "#" -> Has Permission (mod) -> Match Text [x -> rec X], "!clash" -> rec P
-        // editable: Editable Commands [!lurk -> send, !sub -> Match Text [a -> rec A], !rec -> rec R, !clash -> rec E, /.*/ -> anything else]
+        // custom: Match Text [!sub -> Match Text [a -> rec A], !rec -> rec R, !clash -> rec E, /.*/ -> anything else]
         var model = Chatbot();
         var top = Top(model);
-        var custom = Editable(model);
-        MatchTextRow? Cmd(string pattern) => custom.Rows.Rows.FirstOrDefault(r => r.Pattern == pattern);
-        var lurkSend = new SendChatMessageAction(); lurkSend.Message.SetText("LURK");
-        custom.Rows.AddRow("!lurk").Target.TryBind(Bind(lurkSend));
+        var custom = new MatchTextChatBlock();
+        ((TryAllChatBlock)model.Root!.Block!).Children.TryInsertBlock(custom, 1);
         var subMenu = new MatchTextChatBlock();
         subMenu.Rows.AddRow("a").Target.TryBind(Bind(new RecordBlock { Tag = "A" }));
         custom.Rows.AddRow("!sub").Target.Child.TrySetBlock(subMenu);
         custom.Rows.AddRow("!rec").Target.TryBind(Bind(new RecordBlock { Tag = "R" }));
         custom.Rows.AddRow("!clash").Target.TryBind(Bind(new RecordBlock { Tag = "E" }));
-        var anyRow = custom.Rows.AddRow("/.*/"); anyRow.Target.TryBind(Bind(new ParamRecordBlock { Key = "user" })); // catches everything else, records nothing
+        custom.Rows.AddRow("/.*/").Target.TryBind(Bind(new ParamRecordBlock { Key = "user" })); // catches everything else, records nothing
         var permission = new HasPermissionChatBlock { Level = "Moderator" };
         var admin = new MatchTextChatBlock();
         var xTarget = admin.Rows.AddRow("x").Target;
@@ -127,8 +124,8 @@ internal static partial class EngineChecks
         }
 
         // the roots
-        Check("tree: a fresh config tries an empty Match Text and an empty Editable Commands", Chatbot().Root!.Block is TryAllChatBlock { Children.Blocks: [MatchTextChatBlock, EditableCommandsChatBlock] }
-            && Top(Chatbot()).Rows.Rows.Count == 1 && Editable(Chatbot()).Rows.Rows.Count == 1);
+        Check("tree: a fresh config tries an empty Match Text", Chatbot().Root!.Block is TryAllChatBlock { Children.Blocks: [MatchTextChatBlock] }
+            && Top(Chatbot()).Rows.Rows.Count == 1);
         Check("tree: both run under the Try All", Send("!clash", Chat()) == "PE");
 
         // matching
@@ -145,77 +142,18 @@ internal static partial class EngineChecks
         Check("permission: sub isn't vip", Send("#x", Chat(sub: true)) == "" && Send("#x", Chat(mod: true)) == "X");
         permission.Level = "Moderator";
 
-        // add
-        var e1 = Errors();
-        Check("add: whole command", model.TryAddCommand("!hello", "  hi there ") && Cmd("!hello")?.Target.Bindable?.Root.Blocks.FirstOrDefault() is SendChatMessageAction { Message.Text: "hi there" });
-        Check("add: no errors so far", Errors() == e1);
-        Check("add: a symbol at the end is fine", model.TryAddCommand("!hi?", "x") && Cmd("!hi?") != null && model.TryDeleteCommand("!HI?"));
-        Check("add: duplicate refused (any case)", !model.TryAddCommand("!HELLO", "x") && LastError().Contains("error - can't add !HELLO, already exists"));
-        Check("add: no name refused", !model.TryAddCommand("  ", "x") && LastError().Contains("command, no name"));
-        Check("add: two words refused", !model.TryAddCommand("!a b", "x") && LastError().Contains("must be one word"));
-        Check("add: empty response refused", !model.TryAddCommand("!new", "  ") && LastError().Contains("no response"));
-        var e2 = Errors();
-        Check("add: quiet when asked", !model.TryAddCommand("!hello", "x", logErrors: false) && Errors() == e2);
-        Check("add: exactly one empty row at the end", custom.Rows.Rows.Count(r => r.IsEmpty) == 1 && custom.Rows.Rows[^1].IsEmpty);
-        Check("add: bind box shows !hello", model.Describe(Cmd("!hello")!.Target)?.Text == "!hello");
-
-        // edit
-        Check("edit: send-only command", model.TryEditCommand("!hello", "new text") && ((SendChatMessageAction)Cmd("!hello")!.Target.Bindable!.Root.Blocks.FirstOrDefault()!).Message.Text == "new text");
-        Check("edit: a command that does more is refused", !model.TryEditCommand("!rec", "x") && LastError().Contains("not just a message"));
-        Check("edit: a row leading into blocks is refused", !model.TryEditCommand("!sub", "x") && LastError().Contains("not a single command"));
-        Check("edit: missing refused", !model.TryEditCommand("!nope", "x") && LastError().Contains("can't edit !nope, not found"));
-
-        // delete
-        Check("delete: a prefix isn't a command", !model.TryDeleteCommand("!") && Cmd("!lurk") != null);
-        Check("delete: a regex row isn't a command", !model.TryDeleteCommand(".*") && !model.TryDeleteCommand("!anything") && anyRow.Target.Bindable != null);
-        Check("edit: a plain typed row is a command", model.TryEditCommand("!LURK", "lurking") && lurkSend.Message.Text == "lurking");
-        Check("delete: a row leading into blocks is refused", !model.TryDeleteCommand("!sub") && Cmd("!sub") != null);
-        Check("delete: built-in commands can't be touched", !model.TryDeleteCommand("#x") && !model.TryDeleteCommand("#") && xTarget.Bindable != null);
-        Check("not editable: a command outside Editable Commands is refused with why", !model.TryDeleteCommand("#x", out var notEditable, logErrors: false)
-            && notEditable == CommandFailure.NotEditable && !model.TryEditCommand("#X", "y") && LastError().Contains("can't edit #X, not in an Editable Commands block"));
-        Check("not editable: the first one in the tree counts (!clash in the Match Text before the editable one)", !model.TryDeleteCommand("!clash", logErrors: false));
-        Check("add: a command anywhere in the tree already exists", !model.TryAddCommand("#x", "y", out var exists, logErrors: false) && exists == CommandFailure.AlreadyExists);
-        var rowsBefore = custom.Rows.Rows.Count;
-        Check("delete: whole command", model.TryDeleteCommand("!hello") && Cmd("!hello") == null && custom.Rows.Rows.Count == rowsBefore - 1);
-        Check("delete: still one empty row at the end", custom.Rows.Rows.Count(r => r.IsEmpty) == 1 && custom.Rows.Rows[^1].IsEmpty);
-
-        // the action blocks: quiet from chat, logged elsewhere, and a failure stops what comes after
-        StreamAssist.Shell.GlobalContext.ChatbotComponentModel = model;
-        string RunAdd(string command, Dictionary<string, string> p)
-        {
-            RecordBlock.Log.Clear();
-            var list = new ListBlock();
-            ((BlockSlotList)list.Slots[0]).TryInsertBlock(new AddCommandAction(), 0);
-            ((BlockSlotList)list.Slots[0]).TryInsertBlock(new RecordBlock { Tag = "ok" }, 1);
-            p["command"] = command; p["content"] = "reply";
-            list.SafeRunAsync(new TriggerContext(TriggerPhase.Once, default, p)).GetAwaiter().GetResult();
-            return string.Join("", RecordBlock.Log);
-        }
-        var e3 = Errors();
-        Check("action: adds and carries on", RunAdd("!fresh", Chat()) == "ok" && Cmd("!fresh") != null && Errors() == e3);
-        Check("action: from chat fails quietly and stops", RunAdd("!fresh", Chat()) == "" && Errors() == e3);
-        Check("action: from a key fails with one error", RunAdd("!fresh", new Dictionary<string, string>()) == "" && Errors() == e3 + 1);
-        StreamAssist.Shell.GlobalContext.ChatbotComponentModel = null;
-
-        // no Editable Commands block (removed from the Try All)
-        var bare = Chatbot();
-        ((TryAllChatBlock)bare.Root!.Block!).Children.RemoveBlock(Editable(bare));
-        Check("no block: refused", !bare.TryAddCommand("!a", "b", out var noPlace) && noPlace == CommandFailure.NoPlace && LastError().Contains("no Editable Commands block fits it"));
-
         // save round trip
         var savedJson = JsonSerializer.Serialize(model);
         var loadedModel = JsonSerializer.Deserialize<ChatbotComponentModel>(savedJson)!;
         Check("round trip: json stable", JsonSerializer.Serialize(loadedModel) == savedJson);
-        Check("round trip: custom commands still work", loadedModel.TryAddCommand("!again", "x") && !loadedModel.TryAddCommand("!fresh", "x"));
-        var emptyEditable = JsonSerializer.Deserialize<ChatbotComponentModel>(JsonSerializer.Serialize(bare))!;
-        Check("round trip: a removed Editable Commands stays removed", emptyEditable.Root!.Block is TryAllChatBlock { Children.Blocks.Count: 1 });
+        Check("round trip: the tree is kept", loadedModel.Root!.Block is TryAllChatBlock { Children.Blocks: [MatchTextChatBlock, MatchTextChatBlock { Rows.Rows.Count: 5 }] });
         var noConfig = JsonSerializer.Deserialize<ChatbotComponentModel>("{}")!;
         Check("no config: a fresh chatbot has none, so nothing runs or can be bound", noConfig.ChatConfigs.SelectedName == null && noConfig.Root == null
             && noConfig.EventsConfigs.SelectedName == null && noConfig.Redeems == null && noConfig.Events.Count == 0
             && !noConfig.TryMatchMessage(new ChatMatchState("!x", 0, Chat())) && !noConfig.TryRunEvent("raid", Chat())
-            && !noConfig.TryAddCommand("!x", "y", logErrors: false) && !new ChatbotComponentModel().TryRequestCreateReward("Hydrate", "100", "", false));
-        Check("no config: the first one starts with an empty Match Text and Editable Commands", noConfig.ChatConfigs.TryCreate("First")
-            && noConfig.Root!.Block is TryAllChatBlock { Children.Blocks: [MatchTextChatBlock, EditableCommandsChatBlock] } && noConfig.EventsConfigs.TryCreate("First") && noConfig.Redeems != null);
+            && noConfig.CommandPrefix("customCommands") == null && !new ChatbotComponentModel().TryRequestCreateReward("Hydrate", "100", "", false));
+        Check("no config: the first one starts with an empty Match Text", noConfig.ChatConfigs.TryCreate("First")
+            && noConfig.Root!.Block is TryAllChatBlock { Children.Blocks: [MatchTextChatBlock] } && noConfig.EventsConfigs.TryCreate("First") && noConfig.Redeems != null);
         model = loadedModel;
         Check("round trip: permission still gates", Send("#x", Chat()) == "" && Send("#x", Chat(mod: true)) == "X");
 
@@ -273,15 +211,17 @@ internal static partial class EngineChecks
 
         // configs: each holds both trees, switching swaps them, a new one starts as a copy of the one in use
         var configs = Chatbot();
-        configs.TryAddCommand("!normal", "hi");
+        Top(configs).Rows.AddRow("!normal").Target.TryBind(B("N"));
         Check("chat configs: a new one is a copy of the one in use, switched to", configs.ChatConfigs.TryCreate("April Fools") && configs.ChatConfigs.SelectedName == "April Fools"
-            && configs.TryDeleteCommand("!normal"));
+            && configs.IsTreeCommand("!normal"));
+        Top(configs).Rows.RemoveRow(Top(configs).Rows.Rows[0]);
+        Check("chat configs: its tree is its own", !configs.IsTreeCommand("!normal"));
         Check("chat configs: names are unique (case ignored) and needed", !configs.ChatConfigs.TryCreate("april fools") && !configs.ChatConfigs.TryCreate(" "));
         configs.ChatConfigs.TrySelect("Default");
-        Check("chat configs: switching back brings its own tree", configs.TryEditCommand("!normal", "hello"));
+        Check("chat configs: switching back brings its own tree", configs.IsTreeCommand("!normal"));
         var configsLoaded = JsonSerializer.Deserialize<ChatbotComponentModel>(JsonSerializer.Serialize(configs))!;
         Check("chat configs: saved and loaded with the one in use", configsLoaded.ChatConfigs.Names.SequenceEqual(new[] { "Default", "April Fools" })
-            && configsLoaded.ChatConfigs.SelectedName == "Default" && !configsLoaded.TryAddCommand("!normal", "x", logErrors: false));
+            && configsLoaded.ChatConfigs.SelectedName == "Default" && configsLoaded.IsTreeCommand("!NORMAL"));
         configs.Redeems.AddRow("Hydrate");
         Check("events configs: a copy has the redeems too, deleting the one in use switches back", configs.EventsConfigs.TryCreate("Quiet") && configs.Redeems.Rows.Any(r => r.Title == "Hydrate")
             && configs.EventsConfigs.TryDelete("Quiet") && configs.EventsConfigs.SelectedName == "Default");
@@ -292,49 +232,222 @@ internal static partial class EngineChecks
 
 
 
-    // ---- editable commands under a prefix row (Editable: Match Text [! -> Match Text [lurk -> send]]) ----
-    private static void EditableCommandsUnderPrefix()
+    // ---- custom commands: levels, the table's rules, Command Table blocks, response variables, undoing table edits ----
+    private static void CommandTables()
     {
-        var m = Chatbot();
-        var editable = Editable(m);
-        var bangMenu = new MatchTextChatBlock();
-        editable.Rows.AddRow("!").Target.Child.TrySetBlock(bangMenu);
-        var lurk = new SendChatMessageAction(); lurk.Message.SetText("LURK LURK LURK!!!");
-        var lb = new BindableModel(); lb.TryAddBlock(lurk); bangMenu.Rows.AddRow("lurk").Target.TryBind(lb);
-        string Patterns(MatchTextChatBlock b) => string.Join(" | ", b.Rows.Rows.Where(r => r.Pattern != "").Select(r => r.Pattern));
+        Dictionary<string, string> Chatter(bool mod = false, bool vip = false, bool sub = false) => ChatEvents.SampleChatParameters("viewer", "", mod, vip, sub);
 
-        Check("nested: !editcom !lurk edits the message", m.TryEditCommand("!lurk", "bruh") && lurk.Message.Text == "bruh");
-        Check("nested: case is ignored", m.TryEditCommand("!LURK", "bruh2") && lurk.Message.Text == "bruh2");
-        Check("nested: add goes under the ! row", m.TryAddCommand("!hello", "hi") && Patterns(bangMenu) == "lurk | hello" && Patterns(editable) == "!");
-        Check("nested: the added one shows the full command", m.Describe(bangMenu.Rows.Rows[1].Target)?.Text == "!hello");
-        Check("nested: it runs from chat", m.TryAddCommand("!rec", "x") && Patterns(bangMenu) == "lurk | hello | rec");
-        Check("nested: no matching prefix adds at the top", m.TryAddCommand("?x", "y") && Patterns(editable) == "! | ?x");
-        Check("nested: the prefix row itself isn't a command", !m.TryDeleteCommand("!") && !m.TryEditCommand("!", "z") && !m.TryAddCommand("!", "z"));
-        Check("nested: already exists under the prefix", !m.TryAddCommand("!LURK", "z"));
-        Check("nested: delete removes it from the nested Match Text", m.TryDeleteCommand("!hello") && Patterns(bangMenu) == "lurk | rec");
-        Check("nested: a missing one doesn't exist", !m.TryDeleteCommand("!nope") && !m.TryEditCommand("!nope", "z"));
-        CommandFailure F(Func<CommandFailure> f) => f();
-        Check("failure: edit missing is NotFound", F(() => { m.TryEditCommand("!nope", "z", out var f, logErrors: false); return f; }) == CommandFailure.NotFound);
-        Check("failure: delete a prefix is NotFound", F(() => { m.TryDeleteCommand("!", out var f, logErrors: false); return f; }) == CommandFailure.NotFound);
-        Check("failure: add existing is AlreadyExists", F(() => { m.TryAddCommand("!lurk", "z", out var f, logErrors: false); return f; }) == CommandFailure.AlreadyExists);
-        var fancy = new BindableModel(); fancy.TryAddBlock(new ListBlock()); bangMenu.Rows.AddRow("fancy").Target.TryBind(fancy);
-        Check("failure: edit a command that does more is NotSimple", F(() => { m.TryEditCommand("!fancy", "z", out var f, logErrors: false); return f; }) == CommandFailure.NotSimple);
-        Check("failure: no name is Invalid", F(() => { m.TryAddCommand(" ", "z", out var f, logErrors: false); return f; }) == CommandFailure.Invalid);
-        Check("failure: success is None", F(() => { m.TryEditCommand("!lurk", "ok", out var f); return f; }) == CommandFailure.None);
-        var editableJson = JsonSerializer.Serialize(m);
-        var m2 = JsonSerializer.Deserialize<ChatbotComponentModel>(editableJson)!;
-        Check("nested: works after save/load", m2.TryEditCommand("!lurk", "again") && m2.TryDeleteCommand("!rec"));
+        // levels: one line, each lets in everyone above it
+        Check("levels: the refusal names the level and the command as typed", ChatLevels.Refusal(UserLevel.Vip, " !quote add ") == "Only VIPs or above can use !quote add"
+            && ChatLevels.Refusal(UserLevel.Broadcaster, "!x") == "Only the streamer can use !x" && ChatLevels.Refusal(UserLevel.Moderator, "!x") == "Only mods or above can use !x");
+        Check("levels: higher ones pass, lower ones don't", ChatLevels.Allows(UserLevel.Vip, Chatter(mod: true)) && !ChatLevels.Allows(UserLevel.Vip, Chatter(sub: true))
+            && ChatLevels.Allows(UserLevel.Anyone, new Dictionary<string, string>()) && ChatLevels.Of(Chatter(vip: true, sub: true)) == UserLevel.Vip);
+        Check("levels: names read back (case ignored, empty is anyone, unknown isn't one)", ChatLevels.Parse(" vip ") == UserLevel.Vip && ChatLevels.Parse("") == UserLevel.Anyone
+            && ChatLevels.Parse("admin") == null && ChatLevels.NameOf(UserLevel.Moderator) == "Moderator");
 
-        // an Editable Commands block anywhere: through a // row, a filter and a Try All, the first one in the tree gets new commands
-        var m3 = Chatbot();
-        var deep = new EditableCommandsChatBlock();
-        var deepAll = new TryAllChatBlock(); deepAll.Children.TryInsertBlock(deep, 0);
-        var anyone = new HasPermissionChatBlock { Level = "Anyone" }; anyone.Target.Child.TrySetBlock(deepAll);
-        Top(m3).Rows.AddRow("//").Target.Child.TrySetBlock(anyone);
-        Check("anywhere: add goes to the first Editable Commands in the tree", m3.TryAddCommand("!deep", "x") && Patterns(deep) == "!deep" && Patterns(Editable(m3)) == ""
-            && m3.TryMatchMessage(new ChatMatchState("!deep", 0, new Dictionary<string, string>())));
-        Check("anywhere: edit and delete find it there", m3.TryEditCommand("!deep", "y") && m3.TryDeleteCommand("!deep") && Patterns(deep) == "");
-        Check("anywhere: it saves and loads as an Editable Commands", JsonSerializer.Deserialize<ChatbotComponentModel>(JsonSerializer.Serialize(m3))!.TryAddCommand("!again", "z"));
+        // the table's rules: "!" before its commands, !quote is the tree's own
+        var data = new DataModel();
+        data.EnsureBuiltInTables();
+        var history = new StreamAssist.Shell.UndoHistory();
+        var edits = new DataEdits(data, history);
+        var commands = new CustomCommandTable(edits, "customCommands", "!", command => command == "!quote");
+        Check("commands: adding makes the table, without the prefix", commands.Add("!hello", " hi there ", UserLevel.Anyone) == CommandChange.Done
+            && data.FindTable("customCommands") is { Columns.Count: 4, Rows.Count: 1 } && commands.Find("hello") is { Name: "hello", Response: "hi there", Level: UserLevel.Anyone, Count: 0 });
+        Check("commands: !hello and hello are the same one (any case)", commands.Add("HELLO", "x", UserLevel.Anyone) == CommandChange.AlreadyExists && commands.Find("!Hello") != null);
+        Check("commands: the tree's own isn't a custom one", commands.Add("!quote", "x", UserLevel.Anyone) == CommandChange.NotCustom
+            && commands.Edit("!quote", response: "x") == CommandChange.NotCustom && commands.Delete("quote") == CommandChange.NotCustom);
+        Check("commands: a missing one isn't found", commands.Edit("!brah", response: "x") == CommandChange.NotFound && commands.Delete("!brah") == CommandChange.NotFound);
+        Check("commands: names are one word", commands.Add("!a b", "x", UserLevel.Anyone) == CommandChange.Invalid && commands.Add("!", "x", UserLevel.Anyone) == CommandChange.Invalid);
+        Check("commands: editing only the level keeps the response", commands.Edit("!hello", level: UserLevel.Moderator) == CommandChange.Done
+            && commands.Find("hello") is { Level: UserLevel.Moderator, Response: "hi there" });
+        Check("commands: renaming", commands.Edit("hello", newName: "!hey") == CommandChange.Done && commands.Find("hey") != null && commands.Find("hello") == null);
+        Check("commands: a level that isn't one is the streamer's", data.TrySetValue("customCommands", 1, "level", "admin") && commands.Find("hey")!.Level == UserLevel.Broadcaster
+            && data.TrySetValue("customCommands", 1, "level", "Moderator"));
+        Check("commands: messages say what's wrong", commands.Describe(CommandChange.AlreadyExists, "hey") == "can't add !hey, already exists" && commands.Describe(CommandChange.Done, "hey") == null);
+
+        // undoing table edits: each edit goes back on its own, and goes through even if a run changed the cell since
+        var row = commands.RowOf("hey")!;
+        history.Undo();
+        Check("undo: a rename goes back", commands.Find("hello") != null && commands.Find("hey") == null);
+        history.Undo();
+        Check("undo: then the level", commands.Find("hello")!.Level == UserLevel.Anyone);
+        history.Undo();
+        Check("undo: then the add (the row goes)", data.FindTable("customCommands")!.Rows.Count == 0);
+        history.Redo();
+        Check("redo: the row comes back with its id", data.FindTable("customCommands")!.Rows is [var back] && back == row && back.Id == 1 && commands.Find("hello") != null);
+        edits.TrySetValue("customCommands", 1, "count", 5);
+        data.TryChangeValue("customCommands", 1, "count", 1); // a run: not recorded
+        history.Undo();
+        Check("undo: sets what was there before the edit, even after a run changed it", commands.Find("hello")!.Count == 0);
+        history.Redo();
+        Check("redo: puts the edit back (what it set, not what a run made it since)", commands.Find("hello")!.Count == 5);
+        Check("delete: through the rules", commands.Delete("!hello") == CommandChange.Done && commands.Find("hello") == null);
+        history.Undo();
+        Check("undo: a deleted row comes back with its id and values", commands.RowOf("hello") is { Id: 1 } restored && restored == row && commands.Find("hello")!.Count == 5);
+        commands.Add("!two", "2", UserLevel.Anyone);
+        edits.TrySetValue("customCommands", commands.RowOf("two")!.Id, "response", "changed");
+        data.TryDeleteRow("customCommands", commands.RowOf("two")!.Id); // gone since (not by the UI)
+        history.Undo();
+        Check("undo: a step whose row is gone is skipped, the one before goes instead", data.FindTable("customCommands")!.Rows.Count == 1 && commands.Find("two") == null);
+        using (edits.Group())
+        {
+            edits.TrySetValue("customCommands", 1, "response", "a");
+            edits.TrySetValue("customCommands", 1, "level", "VIP");
+        }
+        history.Undo();
+        Check("undo: a group goes back in one step", commands.Find("hello") is { Response: "hi there", Level: UserLevel.Anyone });
+        var table = data.FindTable("customCommands")!;
+        Check("restore row: refused while its id is taken", !data.TryRestoreRow(table, new TableRow(1)) && table.Rows.Count == 1);
+        Check("data tab: a value with its row is one edit", edits.TryAddRow("customCommands", out var added, ("command", "three")) && commands.Find("three") != null
+            && !edits.TryAddRow("customCommands", out _, ("count", "not a number")) && table.Rows.Count == 2);
+        history.Undo();
+        Check("data tab: undoing it takes the row away", table.Rows.Count == 1 && !table.Rows.Contains(added));
+        history.Dispose();
+
+        // a Command Table after the ! row: Try All [Match Text [! -> Try All [Match Text [quote -> Q], Command Table]]]
+        var chat = Chatbot();
+        var bang = new MatchTextChatBlock();
+        var quote = new BindableModel(); quote.TryAddBlock(new RecordBlock { Tag = "Q" });
+        bang.Rows.AddRow("quote").Target.TryBind(quote);
+        var tableBlock = new CommandTableChatBlock();
+        var under = new TryAllChatBlock();
+        under.Children.TryInsertBlock(bang, 0);
+        under.Children.TryInsertBlock(tableBlock, 1);
+        Top(chat).Rows.AddRow("!").Target.Child.TrySetBlock(under);
+        Check("command table: its prefix is where it sits", chat.CommandPrefix("customCommands") == "!" && chat.CommandPrefix(tableBlock) == "!" && chat.CommandPrefix("other") == null
+            && tableBlock.Table == ICommands.DefaultTable);
+        Check("command table: the tree's own commands", chat.IsTreeCommand("!quote") && chat.IsTreeCommand("!QUOTE") && !chat.IsTreeCommand("!hello") && !chat.IsTreeCommand("quote"));
+
+        var beforeData = StreamAssist.Shell.GlobalContext.DataModel;
+        var beforeChat = StreamAssist.Shell.GlobalContext.ChatbotComponentModel;
+        StreamAssist.Shell.GlobalContext.DataModel = data;
+        StreamAssist.Shell.GlobalContext.ChatbotComponentModel = chat;
+        try
+        {
+            bool Matches(string text) => chat.TryMatchMessage(new ChatMatchState(text, 0, Chatter()));
+            RecordBlock.Log.Clear();
+            Check("command table: answers its commands (case ignored, words after it)", Matches("!hello") && Matches("!HELLO there") && !Matches("!hellothere") && !Matches("!nope") && !Matches("hello"));
+            Check("command table: the tree's rows still run", Matches("!quote") && RecordBlock.Log.SequenceEqual(new[] { "Q" }));
+            tableBlock.Table = "other";
+            Check("command table: another table, other commands", !Matches("!hello"));
+            tableBlock.Table = ICommands.DefaultTable;
+            var loaded = JsonSerializer.Deserialize<ChatbotComponentModel>(JsonSerializer.Serialize(chat))!;
+            Check("command table: saved and loaded", loaded.CommandPrefix("customCommands") == "!");
+            tableBlock.SetIsDisabled(true);
+            Check("command table: a disabled one answers nothing", !Matches("!hello"));
+            tableBlock.SetIsDisabled(false);
+
+            // response variables
+            var parameters = new Dictionary<string, string> { ["user"] = "Viewer", ["rest"] = "@bob gently now", ["count"] = "3" };
+            var api = new StreamAssist.Components.CSharp.Api.ScriptApi(new TriggerContext(TriggerPhase.Once, default, parameters));
+            string Fill(string text) => StreamAssist.Components.CSharp.Api.CommandVariables.FillAsync(text, new(parameters, api)).GetAwaiter().GetResult();
+            Check("variables: parameters (case ignored) and touser", Fill("{user} hugs {touser}") == "Viewer hugs bob" && Fill("{USER}") == "Viewer");
+            Check("variables: words and ranges", Fill("{1}|{2:}|{2:3}|{:2}|{3}") == "@bob|gently now|gently now|@bob gently|now");
+            Check("variables: a fallback for a missing word", Fill("{4|nobody}") == "nobody" && Fill("{4|{user}}") == "Viewer" && Fill("{1|x}") == "@bob");
+            Check("variables: random, pick, eval", Fill("{random 3-3}") == "3" && Fill("{pick only}") == "only" && Fill("{eval 1 + 2}") == "3" && Fill("{eval {count} * 2}") == "6");
+            Check("variables: an unknown one stays as typed", Fill("{nothing} {count}") == "{nothing} 3");
+            data.TryAddRow(DataModel.VariablesTable, out var variable);
+            data.TrySetValue(DataModel.VariablesTable, variable.Id, "name", "deaths");
+            data.TrySetValue(DataModel.VariablesTable, variable.Id, "value", "12");
+            Check("variables: data variables", Fill("{deaths} deaths") == "12 deaths");
+            var twitchFailed = false;
+            try { Fill("{uptime}"); } catch (StreamAssistException) { twitchFailed = true; }
+            Check("variables: twitch ones fail without twitch", twitchFailed);
+        }
+        finally
+        {
+            StreamAssist.Shell.GlobalContext.DataModel = beforeData;
+            StreamAssist.Shell.GlobalContext.ChatbotComponentModel = beforeChat;
+        }
+    }
+
+
+
+    // ---- every chat message: the Chat Message event, scripts reading chat, the chat cursor ----
+    private static void ChatMessagesAndCursor()
+    {
+        var chat = Chatbot();
+        var seen = new List<string>();
+        var onEvent = new BindableModel(); onEvent.TryAddBlock(new ParamRecordBlock { Key = "message" });
+        chat.Events.First(e => e.Key == ChatEvents.ChatMessage).Target.TryBind(onEvent);
+        var heard = new List<string>();
+        chat.ChatMessageReceived += p => heard.Add(p["message"]);
+        var id = 0;
+        Dictionary<string, string> Message(string user, string text, bool broadcaster = false)
+        {
+            var p = ChatEvents.SampleChatParameters(user, text, false, false, false);
+            p["messageId"] = $"m{++id}";
+            if (broadcaster) p["isBroadcaster"] = "true";
+            return p;
+        }
+
+        ParamRecordBlock.Seen = null;
+        chat.ReceiveChatMessage(Message("Ann", "hello"));
+        Check("chat message event: runs for every message, with its parameters", ParamRecordBlock.Seen == "hello" && heard.SequenceEqual(new[] { "hello" })
+            && chat.ChatHistory.Messages.Count == 1 && ChatEvents.Parameters(ChatEvents.ChatMessage).Any(p => p.Name == "isFirstMessage"));
+
+        // a script reading chat: messages from when it starts asking, in order, until its run ends
+        var beforeChat = StreamAssist.Shell.GlobalContext.ChatbotComponentModel;
+        StreamAssist.Shell.GlobalContext.ChatbotComponentModel = chat;
+        try
+        {
+            using var stop = new CancellationTokenSource();
+            var twitch = new StreamAssist.Components.CSharp.Api.TwitchScriptApi(new TriggerContext(TriggerPhase.Once, stop.Token, new Dictionary<string, string>()));
+            var reading = twitch.ChatMessagesAsync().GetAsyncEnumerator();
+            bool Read(ValueTask<bool> step) => step.AsTask().Wait(5000) && step.AsTask().Result; // its continuation runs on the thread pool
+            var next = reading.MoveNextAsync().AsTask();
+            Check("reading chat: waits for the next message", !next.Wait(50));
+            chat.ReceiveChatMessage(Message("Bob", "first"));
+            chat.ReceiveChatMessage(Message("Cat", "second"));
+            var gotFirst = next.Wait(5000) && next.Result && reading.Current.Text == "first" && reading.Current.User == "Bob";
+            Check("reading chat: gets it, then the one that came while it was busy", gotFirst && Read(reading.MoveNextAsync())
+                && reading.Current.Text == "second" && reading.Current.IsFromThisChannel);
+            next = reading.MoveNextAsync().AsTask();
+            stop.Cancel();
+            var ended = false;
+            try { next.Wait(5000); } catch (AggregateException ex) when (ex.InnerException is OperationCanceledException) { ended = true; }
+            Check("reading chat: the run ending ends it", ended);
+            reading.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            var listeners = typeof(ChatbotComponentModel).GetField("ChatMessageReceived", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(chat) as Delegate;
+            Check("reading chat: stops listening once it's done", listeners?.GetInvocationList().Length == 1); // only this test's own
+
+            // the chat cursor: messages Ann hello, Bob first, Cat second, then (you) and Bob again
+            var cursor = chat.ChatCursor;
+            chat.ReceiveChatMessage(Message("Me", "mine", broadcaster: true));
+            chat.ReceiveChatMessage(Message("Bob", "again"));
+            string On() => cursor.Selected?["message"] ?? "(none)";
+            Check("cursor: follows chat, skipping your own messages", On() == "again" && cursor.Back == 0);
+            cursor.Move(ChatCursorMove.Older);
+            Check("cursor: one older", On() == "second" && cursor.Back == 1);
+            chat.ReceiveChatMessage(Message("Dan", "new one"));
+            Check("cursor: moved back, it stays on its message as chat goes on", On() == "second" && cursor.Back == 2);
+            cursor.Move(ChatCursorMove.OlderUser);
+            Check("cursor: the chatter before (their newest message)", On() == "again" || On() == "hello");
+            cursor.Move(ChatCursorMove.Newest);
+            cursor.Move(ChatCursorMove.OlderUser);
+            Check("cursor: by chatter, each once (Dan, then Bob's newest)", On() == "again" && cursor.IsByUser);
+            cursor.Move(ChatCursorMove.OlderUser);
+            cursor.Move(ChatCursorMove.OlderUser);
+            Check("cursor: then Cat, then Ann", On() == "hello");
+            cursor.SetNote("Ban them?");
+            cursor.Move(ChatCursorMove.Newer);
+            Check("cursor: moving clears its note", cursor.Note == "" && !cursor.IsByUser);
+            chat.ChatHistory.MarkDeleted("m2"); // Bob's "first"
+            Check("cursor: its message removed, it goes to the nearest older one", On() == "hello");
+            var api = new StreamAssist.Components.CSharp.Api.ChatCursorScriptApi(new TriggerContext(TriggerPhase.Once, default, new Dictionary<string, string>()));
+            api.Follow();
+            Check("cursor api: the same cursor", api.Selected?.Text == "new one" && api.Back == 0 && cursor.Back == 0);
+            var dock = new StreamAssist.Components.Dashboard.UI.ChatCursorDockViewModel(cursor);
+            api.Older();
+            api.ShowNote("Press again");
+            Check("cursor dock: shows where it is, the message, the user and the note", dock.Where == "1 message back" && dock.First == "Message: again" && dock.Second == "User: Bob" && dock.Note == "Press again");
+            dock.Dispose();
+        }
+        finally
+        {
+            StreamAssist.Shell.GlobalContext.ChatbotComponentModel = beforeChat;
+        }
     }
 
 
@@ -378,14 +491,12 @@ internal static partial class EngineChecks
         Check("param: after a symbol it reads right away", Cmd("!bob") == "bob" && Cmd("! bob") == "(none)");
         Check("param: shown glued to a symbol", m2.Describe(p.Target)?.Text == "!{cmd}");
 
-        // editable commands only ever touch plain rows
+        // only plain rows are the tree's own commands (a custom one can't take their name)
         var e = Chatbot();
-        var editable = Editable(e);
-        var catchAll = editable.Rows.AddRow("//"); catchAll.Target.TryBind(Rec("X"));
-        var regexRow = editable.Rows.AddRow("/!r.*/"); regexRow.Target.TryBind(Rec("R"));
-        Check("custom: a regex row isn't a command", !e.TryDeleteCommand("//", logErrors: false) && !e.TryDeleteCommand("/!r.*/", logErrors: false) && !e.TryDeleteCommand("!run", logErrors: false) && catchAll.Target.Bindable != null && regexRow.Target.Bindable != null);
-        Check("custom: a command in slashes is refused", !e.TryAddCommand("/x/", "y", out var f, logErrors: false) && f == CommandFailure.Invalid);
-        Check("custom: added commands are plain words", e.TryAddCommand("!hi", "yo") && editable.Rows.Rows.Any(r => r.Pattern == "!hi"));
+        Top(e).Rows.AddRow("//").Target.TryBind(Rec("X"));
+        Top(e).Rows.AddRow("/!r.*/").Target.TryBind(Rec("R"));
+        Top(e).Rows.AddRow("!hi").Target.TryBind(Rec("H"));
+        Check("tree commands: a regex or // row isn't one, a plain row is", !e.IsTreeCommand("//") && !e.IsTreeCommand("/!r.*/") && !e.IsTreeCommand("!run") && e.IsTreeCommand("!hi"));
     }
 
 
@@ -794,7 +905,7 @@ internal static partial class EngineChecks
         Check("a bound redeem with no title is kept", model.Redeems.Rows.Count == 2 && model.Redeems.Rows[0] == hydrate);
         hydrate.SetTitle("Hydrate!");
 
-        Check("all event slots exist", model.Events.Select(e => e.Name).SequenceEqual(new[] { "Follow", "Sub", "Gift Subs", "Cheer", "Raid", "Watch Streak", "Stream Online", "Stream Offline", "App Started" }));
+        Check("all event slots exist", model.Events.Select(e => e.Name).SequenceEqual(new[] { "Chat Message", "Follow", "Sub", "Gift Subs", "Cheer", "Raid", "Watch Streak", "Stream Online", "Stream Offline", "Ad Started", "Ad Ended", "App Started" }));
         var raidSlot = model.Events.First(e => e.Key == ChatEvents.Raid);
         Check("event slots only run bindings", !raidSlot.Target.Child.TrySetBlock(new MatchTextChatBlock()));
         Check("unbound event does nothing", !model.TryRunEvent(ChatEvents.Raid, new Dictionary<string, string>()));

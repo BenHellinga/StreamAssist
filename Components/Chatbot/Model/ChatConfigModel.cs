@@ -7,7 +7,7 @@ namespace StreamAssist.Components.Chatbot.Model;
 
 
 
-// one config of the Chat tab: its chat block tree (what !addcom changes is the Editable Commands blocks in it).
+// one config of the Chat tab: its chat block tree (custom commands are Data tables its Command Table blocks show).
 // Switching configs swaps the tree (see ChatbotComponentModel.ChatConfigs)
 public sealed class ChatConfigModel : INamedConfig
 {
@@ -67,10 +67,9 @@ public sealed class ChatConfigModel : INamedConfig
         _name = "";
         _root = new("", typeof(ChatBlock));
 
-        // a fresh config tries an empty Match Text and an empty Editable Commands (for !addcom) on every message
+        // a fresh config tries an empty Match Text on every message (more blocks go next to it in the Try All)
         var tryAll = new TryAllChatBlock();
         tryAll.Children.TryInsertBlock(new MatchTextChatBlock(), 0);
-        tryAll.Children.TryInsertBlock(new EditableCommandsChatBlock(), 1);
         _root.TrySetBlock(tryAll);
 
         _root.Changed += OnContentsChanged;

@@ -29,6 +29,7 @@ public static class DragBehaviorHandler
         var data = new DataTransfer();
         data.Add(item);
 
+        using var wheel = DragWheel.Start(TopLevel.GetTopLevel(handle)); // the wheel still scrolls during the drag
         await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
     }
 }

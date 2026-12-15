@@ -82,6 +82,7 @@ public class TwitchAuthManager
             "channel:read:subscriptions",      // subs, resubs, gift subs
             "bits:read",                       // cheers
             "moderator:read:followers",        // follows
+            "channel:read:ads",                // ad breaks
             "moderator:manage:banned_users",   // ban / timeout
             "moderator:manage:chat_messages",  // delete messages
         ]

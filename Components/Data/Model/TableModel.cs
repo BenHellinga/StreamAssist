@@ -41,6 +41,14 @@ public sealed class TableRow(int id)
 
 
 
+    public bool Has(string column) => _values.ContainsKey(column);
+
+
+
+    public IReadOnlyCollection<string> Columns => _values.Keys;
+
+
+
     // only DataModel (and loading) changes values, everything else goes through its Try methods
     internal void Set(string column, object? value) => _values[column] = value;
 

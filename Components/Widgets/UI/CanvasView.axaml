@@ -140,7 +140,7 @@
 
                     <Border Classes="Divider"/>
 
-                    <!-- its widgets' boxes, front first: dropping a card or a box on a box puts it before that one (the
+                    <!-- its widgets' boxes, front first, each only as wide as it needs: dropping a card or a box on a box puts it before that one (the
                          line above it lights up), dropping it on the ghost slot at the end adds it last (the slot lights
                          up, a copied widget pastes there) -->
                     <StackPanel Margin="{s:Gap PadAll}" Spacing="{DynamicResource SmallVerticalGap}">
@@ -153,7 +153,7 @@
 
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="ui:WidgetViewModel">
-                                    <Border Classes="Droppable InsertBefore"
+                                    <Border Classes="Droppable InsertBefore" HorizontalAlignment="Left"
                                             DragDrop.DragOver="OnZoneDragOver"
                                             DragDrop.DragLeave="OnZoneDragLeave"
                                             DragDrop.Drop="OnZoneDrop">

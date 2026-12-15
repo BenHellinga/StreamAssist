@@ -12,7 +12,8 @@ namespace StreamAssist.Components.Audio.Background;
 
 // Kokoro: free, offline neural voices (Apache 2.0, fine to use on stream), run on the CPU through sherpa-onnx. The model
 // (kokoro-multi-lang-v1_0, about 350 MB) lives in Assets/Voices; without it there are simply no Kokoro voices. It's
-// loaded the first time a Kokoro voice speaks (a few seconds), then kept. Its voices are named by accent and gender
+// loaded the first time a Kokoro voice speaks (about a second), and unloaded again after IdleTime without speaking
+// (it holds about 500 MB). Its voices are named by accent and gender
 // ("Kokoro: Heart (US, female)"), as Speak Text's voice dropdown shows and saves them
 public static class KokoroVoices
 {
@@ -22,6 +23,7 @@ public static class KokoroVoices
 
     public const string Prefix = "Kokoro: ";
     private const string Folder = "kokoro-multi-lang-v1_0";
+    private static readonly TimeSpan IdleTime = TimeSpan.FromMinutes(10);
 
     // the model's speakers in its order (speaker id = index), the first letter their accent / language, the second
     // their gender
@@ -56,6 +58,8 @@ public static class KokoroVoices
 
     private static readonly object Gate = new(); // one model, one speech made at a time
     private static OfflineTts? _tts;
+    private static DateTime _lastUsed; // UTC, when the last speech was made
+    private static System.Threading.Timer? _unload; // goes off IdleTime after the last speech
 
 
 
@@ -112,6 +116,9 @@ public static class KokoroVoices
             {
                 _tts ??= Load();
                 var audio = _tts.Generate(text, (float)speed, speakerId);
+                _lastUsed = DateTime.UtcNow;
+                _unload ??= new System.Threading.Timer(_ => Unload());
+                _unload.Change(IdleTime, System.Threading.Timeout.InfiniteTimeSpan);
 
                 var bytes = new byte[audio.Samples.Length * sizeof(float)];
                 Buffer.BlockCopy(audio.Samples, 0, bytes, 0, bytes.Length);
@@ -127,6 +134,25 @@ public static class KokoroVoices
 
 
     // helpers
+
+
+
+    // the model goes once it's been idle IdleTime (a speech made meanwhile moves the time on)
+    private static void Unload()
+    {
+        lock (Gate)
+        {
+            var idle = DateTime.UtcNow - _lastUsed;
+            if (idle < IdleTime)
+            {
+                _unload?.Change(IdleTime - idle, System.Threading.Timeout.InfiniteTimeSpan);
+                return;
+            }
+
+            _tts?.Dispose();
+            _tts = null;
+        }
+    }
 
 
 

@@ -200,6 +200,17 @@ public class BindableModel : ModelBase, IJsonOnDeserialized
 
 
 
+    // what the editor starts a new binding as: C#, with no script yet (opening it makes one, which is what first saves
+    // a draft); its blocks (an On Pressed for keys) are what Switch to Blocks shows
+    public static BindableModel CreateCSharpDraft(bool withOnPressed)
+    {
+        var bindable = withOnPressed ? CreateDefault() : new BindableModel();
+        bindable._mode = BindableMode.CSharp;
+        return bindable;
+    }
+
+
+
     // triggers
 
 
@@ -306,15 +317,30 @@ public class BindableModel : ModelBase, IJsonOnDeserialized
     {
         if (IsCSharp) return;
 
-        if (_scriptId == null)
-        {
-            _scriptId = Scripts?.NewScriptId() ?? NewScriptId();
-            ScriptOwners[_scriptId] = this;
-        }
+        if (_scriptId == null) PickScriptId();
 
         _mode = BindableMode.CSharp;
         ModeChanged?.Invoke();
         Changed?.Invoke();
+    }
+
+
+
+    // gives a C# binding that has no script yet (a new one) its script id, so its file can be made
+    public void EnsureScriptId()
+    {
+        if (_scriptId != null) return;
+
+        PickScriptId();
+        Changed?.Invoke();
+    }
+
+
+
+    private void PickScriptId()
+    {
+        _scriptId = Scripts?.NewScriptId() ?? NewScriptId();
+        ScriptOwners[_scriptId] = this;
     }
 
 

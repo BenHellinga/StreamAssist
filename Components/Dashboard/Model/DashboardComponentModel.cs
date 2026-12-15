@@ -251,6 +251,7 @@ public sealed class DashboardComponentModel : IDisposable
         DockKind.Sound => "a sound dock",
         DockKind.Button => "a button dock",
         DockKind.Indicator => "an indicator dock",
+        DockKind.ChatCursor => "the chat cursor",
         _ => "a variable dock",
     };
 

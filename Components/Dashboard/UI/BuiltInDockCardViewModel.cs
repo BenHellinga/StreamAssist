@@ -100,11 +100,12 @@ public sealed partial class BuiltInDockCardViewModel : ViewModelBase, IDraggable
         var what = _dock.Kind == DockKind.Timer ? "Timers started with no dock"
             : _dock.Id == DockModel.TtsId ? "Speech with no dock, one at a time"
             : _dock.Id == DockModel.AppConsoleId ? "The app console: what went wrong"
+            : _dock.Id == DockModel.ChatCursorId ? "The chat cursor: a message picked in recent chat (Twitch.ChatCursor in scripts)"
             : "Sounds with no dock, all at once";
         var running = _dock.Kind == DockKind.Timer ? _dock.Timers.Timers.Count : _dock.Sounds.Sounds.Count;
         var state = _dock.IsDisabled ? "Off: what's sent to it does nothing"
             : IsPlaced ? "On the dashboard"
-            : _dock.Kind == DockKind.Console ? "Not on the dashboard"
+            : _dock.Kind is DockKind.Console or DockKind.ChatCursor ? "Not on the dashboard"
             : running == 0 ? "Not on the dashboard, nothing running"
             : $"Not on the dashboard, {running} {(_dock.Kind == DockKind.Timer ? "timer" : "sound")}{(running == 1 ? "" : "s")} running";
         Description = $"{what}. {state}";

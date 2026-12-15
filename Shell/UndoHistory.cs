@@ -8,11 +8,38 @@ namespace StreamAssist.Shell;
 
 
 
-// Ctrl+Z / Ctrl+Y for every tab's configs (Input, Chat, Events, Dashboard, Widgets, Scripts, Themes), one history for all of
-// them, silently. A step is a config's saved JSON from before a change: once a config has been quiet a moment (typing,
-// dragging and a burst of changes are one step), what it was is kept. Undoing puts that back the way a config switch
-// does (ConfigSet.TryRestore), so whatever shows or runs it takes the restored one. Not undone: what isn't in a config
-// (connections, ports, window layout), the Data tab (data.db), a script's text, a config being made, deleted or switched
+// one thing Ctrl+Z / Ctrl+Y can put back: applying it does it and gives the step that takes it back again (so undoing
+// gives the redo, and the other way round), or null if it can't any more (e.g. its row was deleted since), and the
+// history moves on to the next one. A new kind of undoable change is a new IUndoStep, recorded where the UI makes it
+public interface IUndoStep
+{
+    IUndoStep? Apply();
+}
+
+
+
+// several steps that are one change (e.g. a row added with its first value): applied in order, its reverse is theirs
+// backwards. One that can't be applied any more is left out, none = the whole step can't
+public sealed class UndoSteps(IReadOnlyList<IUndoStep> steps) : IUndoStep
+{
+    public IUndoStep? Apply()
+    {
+        var reverse = new List<IUndoStep>();
+        foreach (var step in steps)
+            if (step.Apply() is { } undone) reverse.Insert(0, undone);
+        return reverse.Count == 0 ? null : reverse.Count == 1 ? reverse[0] : new UndoSteps(reverse);
+    }
+}
+
+
+
+// Ctrl+Z / Ctrl+Y, one history for the whole app, silently, of what's done in the app (not by runs or chat). Two kinds
+// of step so far:
+//   configs (Input, Chat, Events, Dashboard, Widgets, Scripts, Themes): a config's saved JSON from before a change, taken
+//   once it's been quiet a moment (typing, dragging and a burst of changes are one step); undoing puts it back the way
+//   a config switch does (ConfigSet.TryRestore), so whatever shows or runs it takes the restored one
+//   anything else the UI records (Record), e.g. table edits (DataEdits): it knows how to put itself back
+// Not undone: connections, ports, window layout, a table's columns, a script's text, a config being made, deleted or switched
 public sealed class UndoHistory : IDisposable
 {
     // constants
@@ -28,8 +55,11 @@ public sealed class UndoHistory : IDisposable
 
 
 
-    // the config named Name in Set was Json
-    private sealed record Step(IUndoableConfigSet Set, string Name, string Json);
+    // the config named Name in Set was Json: applying it puts that back, its reverse is what it was just before
+    private sealed record ConfigStep(UndoHistory History, IUndoableConfigSet Set, string Name, string Json) : IUndoStep
+    {
+        public IUndoStep? Apply() => History.Restore(this);
+    }
 
     private sealed class Watched(IUndoableConfigSet set, string json, Action handler)
     {
@@ -43,8 +73,8 @@ public sealed class UndoHistory : IDisposable
     private readonly List<IUndoableConfigSet> _sets;
     private readonly Dictionary<INamedConfig, Watched> _watched;
     private readonly HashSet<INamedConfig> _changed; // changed since their last step
-    private readonly List<Step> _undo; // newest last
-    private readonly List<Step> _redo;
+    private readonly List<IUndoStep> _undo; // newest last
+    private readonly List<IUndoStep> _redo;
     private readonly DispatcherTimer _settle;
     private int _holds;
     private bool _isRestoring;
@@ -110,35 +140,56 @@ public sealed class UndoHistory : IDisposable
 
 
 
+    // something the UI just did, as the step that takes it back (configs are watched, everything else is recorded);
+    // what changed a moment before comes first, and nothing undone can be redone any more
+    public void Record(IUndoStep undo)
+    {
+        CommitChanges();
+        Push(_undo, undo);
+        _redo.Clear();
+    }
+
+
+
     // helpers
 
 
 
-    // takes the newest step from one list and puts it back, the config's state before that going on the other list.
-    // A step whose config was deleted since is dropped
-    private void Move(List<Step> from, List<Step> to)
+    // applies the newest step of one list, its reverse going on the other list. A step that can't be applied any more
+    // (its config or row was deleted since) is dropped and the next one gets a turn
+    private void Move(List<IUndoStep> from, List<IUndoStep> to)
     {
         CommitChanges(); // what changed a moment ago is the newest step
         while (from.Count > 0)
         {
             var step = from[^1];
             from.RemoveAt(from.Count - 1);
-            if (step.Set.FindConfig(step.Name) is not { } config || !_watched.TryGetValue(config, out var watched)) continue;
+            if (step.Apply() is not { } reverse) continue;
 
-            var now = watched.Json;
-            _isRestoring = true;
-            try
-            {
-                if (!step.Set.TryRestore(step.Name, step.Json)) continue;
-            }
-            finally
-            {
-                _isRestoring = false;
-            }
-
-            Push(to, step with { Json = now });
+            Push(to, reverse);
             return;
         }
+    }
+
+
+
+    // puts a config back as it was, null if it's gone or refused; the reverse is how it was just before
+    private IUndoStep? Restore(ConfigStep step)
+    {
+        if (step.Set.FindConfig(step.Name) is not { } config || !_watched.TryGetValue(config, out var watched)) return null;
+
+        var now = watched.Json;
+        _isRestoring = true;
+        try
+        {
+            if (!step.Set.TryRestore(step.Name, step.Json)) return null;
+        }
+        finally
+        {
+            _isRestoring = false;
+        }
+
+        return step with { Json = now };
     }
 
 
@@ -206,7 +257,7 @@ public sealed class UndoHistory : IDisposable
             var json = watched.Set.Snapshot(config);
             if (json == watched.Json) continue;
 
-            Push(_undo, new Step(watched.Set, config.Name, watched.Json));
+            Push(_undo, new ConfigStep(this, watched.Set, config.Name, watched.Json));
             _redo.Clear();
             watched.Json = json;
         }
@@ -215,7 +266,7 @@ public sealed class UndoHistory : IDisposable
 
 
 
-    private static void Push(List<Step> steps, Step step)
+    private static void Push(List<IUndoStep> steps, IUndoStep step)
     {
         steps.Add(step);
         if (steps.Count > MaxSteps) steps.RemoveAt(0);

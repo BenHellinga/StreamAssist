@@ -124,8 +124,15 @@
                     <!-- the line under the headers, ContentGap from them and from the first row's boxes -->
                     <Border Grid.Row="1" Grid.ColumnSpan="3" Classes="Divider" Margin="{s:Gap TableHeaderLineMargin}"/>
 
-                    <!-- the ids -->
+                    <!-- the ids. Both row lists only make the rows that are in view (VirtualizingStackPanel, which goes by
+                         what the scroll viewer shows), so a big table opens at once; every row is the same height, so the
+                         two lists stay lined up -->
                     <ItemsControl Grid.Row="2" Grid.Column="0" Width="50" Margin="{s:Gap PadRight}" ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="ui:RowViewModel">
                                 <Grid Classes="Row">
@@ -137,6 +144,11 @@
 
                     <!-- the cells, a − at the end of each row deletes it -->
                     <ItemsControl Grid.Row="2" Grid.Column="2" Margin="{s:Gap PadLeft}" ItemsSource="{Binding Rows}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="ui:RowViewModel">
                                 <Grid Classes="Row" ColumnDefinitions="Auto,Auto">
