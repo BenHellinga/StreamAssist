@@ -470,6 +470,21 @@ internal static partial class EngineChecks
                 && times.All(t => zeros.OrientationAt(i, t).Apply(new V3(0, 0, 1)).Z > 0.999)).All(b => b)
             && Enumerable.Range(0, 4).Any(i => !NearV(zeros.OrientationAt(i, 0).Apply(new V3(1, 0, 0)), zeros.OrientationAt(i, 3).Apply(new V3(1, 0, 0)))));
 
+        // between d0 and d1: 0 to its sides, as much of the strip as it rolled, cut (a part one) from what it has
+        var partStrips = Enumerable.Range(0, 20).Select(k => DiceMotion.Simulate([(0.75, "", ""), (-0.5, "", "")], 2, 800, 600, 100, new Random(900 + k), [2, 1])).ToList();
+        Check("dice: one between d0 and d1 rolls 0 to its sides (either way), is that much of the strip, shows its number big, lands on the board",
+            partStrips.All(m => m.Dice[0].Result is >= 0 and <= 0.75 && m.Dice[1].Result is <= 0 and >= -0.5
+                && m.Dice.All(d => d.Shape.IsMesh && d.IsBig && d.Shape.Key == DieShape.Strip(Math.Abs(d.Faces.Result)).Key)
+                && Enumerable.Range(0, 2).All(i => OnBoard(m.PositionAt(i, 2))))
+            && partStrips.Select(m => m.Dice[0].Result).Distinct().Count() > 5);
+        Check("dice: a part strip is its share of the whole one's way round, as big as it (0: a sliver)",
+            DieShape.Strip(0.5).Faces.Count == 32 * 4 + 2 && DieShape.Strip(0).Faces.Count == 2 * 4 + 2 && DieShape.Strip(0).Key == DieShape.Strip(0.01).Key
+            && Math.Abs(DieShape.Strip(1).Size - DieShape.For(1).Size) < 0.1 && DieShape.Strip(0.25).Size < DieShape.Strip(0.5).Size);
+        var stripHalves = Enumerable.Range(0, 10).Select(k => DiceMotion.Simulate([(0.75, "", "")], 2, 800, 600, 100, new Random(950 + k), [2], portions: [0.5]).Dice[0]).ToList();
+        Check("dice: half of one is cut from the strip it rolled (some of it kept, some cut away), counting half its number",
+            stripHalves.All(d => d.Cut is { } cut && cut.Apply(d.Shape).Faces.Count is > 0 and var kept && kept < d.Shape.Faces.Count
+                && Math.Abs(d.Result - Math.Round(d.Faces.Result * 0.5, Die.MaxPlaces)) < 1e-9));
+
         var decimals = Enumerable.Range(0, 30).Select(k => DiceMotion.Simulate([(5.5, "", "")], 2, 800, 600, 100, new Random(100 + k), [1])).ToList();
         bool Balances(DiceMotion m, int places)
         {
@@ -552,14 +567,15 @@ internal static partial class EngineChecks
         Check("dice: notation parses (counts, sides, d alone is one), bad notation says why", parsed.Count == 12 && parsed.Count(d => d.Sides == 6) == 4
             && parsed.Count(d => d.Sides == 20) == 5 && parsed[9].Sides == 8 && parsed[11].Sides == 100
             && ParseError("2x6") != "" && ParseError("2d1001").Contains("sides") && ParseError("3d1") == "" && ParseError("d0") == ""
-            && Die.Parse("1d-6")[0].Sides == -6 && Die.Parse("2d5.5").All(d => d.Sides == 5.5 && d.Places == 1) && ParseError("d0.5").Contains("decimal")
+            && Die.Parse("1d-6")[0].Sides == -6 && Die.Parse("2d5.5").All(d => d.Sides == 5.5 && d.Places == 1) && ParseError("d0.5") == "" && ParseError("d.75") == "" && ParseError("d1.0").Contains("decimal")
+            && ParseError("d0.75!") == "" && ParseError("d1!").Contains("explode")
             && Die.Parse("d20.0")[0] is { Sides: 20, Places: 1 } && Die.Parse("d20.05")[0] is { Places: 2 } && Die.Parse("d20")[0].Places == 0
             && ParseError("d5.1234567").Contains("places") && DiceWidget.Notation([new() { Sides = 20, Places = 1 }, new() { Sides = 20 }]) == "1d20.0 1d20" && ParseError("101d6").Contains("more than")
             && ParseError("") == "no dice given");
         var complexParsed = Die.Parse("2d(6+4i) d20+d(5.5-4.25i)");
         Check("dice: complex notation parses (each part's sign and places), bad ones say why", complexParsed.Count == 4 && complexParsed[0] is { Sides: 6, Imaginary: 4, IsComplex: true }
             && !complexParsed[2].IsComplex && complexParsed[3] is { Sides: 5.5, Places: 1, Imaginary: -4.25, ImaginaryPlaces: 2 } && Die.Parse("d(-6+4.0i)")[0] is { Sides: -6, ImaginaryPlaces: 1 }
-            && ParseError("d(6+11i)").Contains("10 sides") && ParseError("d(0.5+4i)").Contains("decimal") && ParseError("d(6+0i)").Contains("at least 1") && ParseError("d(6+4)").Contains("complex")
+            && ParseError("d(6+11i)").Contains("10 sides") && ParseError("d(0.5+4i)").Contains("at least 1") && ParseError("d(6+0i)").Contains("at least 1") && ParseError("d(6+4)").Contains("complex")
             && ParseError("11d(6+4i)").Contains("complex dice") && ParseError("10d(6+4i) 90d6") == "" && Die.Parse("d(2+1i) d(1.5-1i)")[1] is { Sides: 1.5, Places: 1, Imaginary: -1 }
             && Die.Parse("d(10-10i) d(-10+10i) d(-10-10i)").Select(d => (d.Sides, d.Imaginary)).SequenceEqual([(10.0, -10.0), (-10.0, 10.0), (-10.0, -10.0)])
             && DiceWidget.Notation([.. complexParsed.Select(d => new DieData { Sides = d.Sides, Places = d.Places, Imaginary = d.Imaginary, ImaginaryPlaces = d.ImaginaryPlaces })])
@@ -792,6 +808,16 @@ internal static partial class EngineChecks
         Check("clip: top starts at 100 (all Twitch gives), 1 to 100, saved", reloaded.TopClips == 100 && clip.TrySetTopClips(10) && !clip.TrySetTopClips(0)
             && !clip.TrySetTopClips(101) && ((ClipWidget)JsonSerializer.Deserialize<WidgetModel>(JsonSerializer.Serialize<WidgetModel>(clip))!).TopClips == 10);
         clip.Dispose();
+
+        // a clip link's id, however it's written; anything else isn't one
+        Check("clip: links give their clip's id", ClipPicker.ClipIdOf("https://clips.twitch.tv/FunnyClip-ab_12") == "FunnyClip-ab_12"
+            && ClipPicker.ClipIdOf("clips.twitch.tv/FunnyClip?tt_medium=x") == "FunnyClip"
+            && ClipPicker.ClipIdOf("https://clips.twitch.tv/embed?clip=FunnyClip&parent=x") == "FunnyClip"
+            && ClipPicker.ClipIdOf("https://www.twitch.tv/someone/clip/FunnyClip?filter=clips") == "FunnyClip"
+            && ClipPicker.ClipIdOf("m.twitch.tv/someone/clip/FunnyClip") == "FunnyClip");
+        Check("clip: channels, videos and other sites aren't clip links", ClipPicker.ClipIdOf("someone") == null
+            && ClipPicker.ClipIdOf("https://www.twitch.tv/someone") == null && ClipPicker.ClipIdOf("https://www.twitch.tv/videos/123") == null
+            && ClipPicker.ClipIdOf("https://example.com/someone/clip/FunnyClip") == null);
     }
 
 

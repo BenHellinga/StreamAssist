@@ -22,8 +22,9 @@ public partial class ChatbotManager : IDisposable
 
 
 
-    // at most one twitch action (chat message, timeout, ban, delete) this often, so busy chat can't make us spam twitch
-    private static readonly TimeSpan ActionInterval = TimeSpan.FromSeconds(1);
+    // at most one chat message (or announcement) this often, so a busy chat can't make us spam it; other twitch
+    // actions don't wait
+    private static readonly TimeSpan ActionInterval = TimeSpan.FromSeconds(0.5);
 
     // twitch won't post the same message twice in a row, this (a space and an invisible combining grapheme joiner,
     // U+034F) at the end makes a repeat different without changing how it looks

@@ -13,15 +13,15 @@ namespace StreamAssist.Components.Chatbot.Background;
 
 
 
-// the twitch actions blocks ask for (chat, moderation, stream, polls, rewards) and how they run: one at a time through
-// the queue, as the bot or the streamer. The connection itself is in ChatbotManager.cs
+// the twitch actions blocks ask for (chat, moderation, stream, polls, rewards) and how they run: as the bot or the
+// streamer, straight away, except what posts in chat (messages, announcements), which takes turns in the queue. The connection itself is in ChatbotManager.cs
 public partial class ChatbotManager
 {
     // public api
 
 
 
-    // twitch actions: each waits its turn in the queue, is done as the bot if it's connected, otherwise as the streamer
+    // twitch actions: each is done as the bot if it's connected, otherwise as the streamer
     // (or not at all with "chat only as bot" ticked; channel point rewards always as the streamer), and logs why if it
     // fails (false), so the block that asked doesn't have to
 
@@ -47,11 +47,11 @@ public partial class ChatbotManager
                 throw new Exception(ex.Message);
             }
             _lastSentMessage = text;
-        }, ct);
+        }, ct, queued: true);
 
 
 
-    // the app's token, kept until shortly before it expires (only used inside the action queue, one at a time)
+    // the app's token, kept until shortly before it expires (only chat messages use it, one at a time in the queue)
     private async Task<string> GetAppTokenAsync(TwitchSession session, CancellationToken ct)
     {
         if (_appToken is { } kept && kept.ExpiresAt > DateTime.UtcNow) return kept.Token;
@@ -117,7 +117,7 @@ public partial class ChatbotManager
     // the coloured chat banner, color from TwitchInfos.AnnouncementColors
     public Task<bool> TrySendAnnouncementAsync(string message, string color, CancellationToken ct = default) =>
         TryRunActionAsync("send announcement", (account, channelId, token) =>
-            TwitchApi.SendAnnouncementAsync(account, channelId, message, color.ToLowerInvariant(), token), ct);
+            TwitchApi.SendAnnouncementAsync(account, channelId, message, color.ToLowerInvariant(), token), ct, queued: true);
 
 
 
@@ -233,6 +233,13 @@ public partial class ChatbotManager
             var user = await TwitchApi.GetUserAsync(account, login, token) ?? throw new Exception($"there's no twitch user '{login}'");
             return await TwitchApi.GetClipsAsync(account, user.Id, token);
         }, ct, asStreamer: true);
+
+
+
+    // one clip by its id (any channel's), as the streamer; no such clip is an error
+    public Task<(bool Ok, StreamAssist.Scripting.TwitchClip? Value)> TryGetClipAsync(string clipId, CancellationToken ct = default) =>
+        TryRunActionAsync<StreamAssist.Scripting.TwitchClip>($"read twitch clip '{clipId}'", async (account, _, token) =>
+            await TwitchApi.GetClipAsync(account, clipId, token) ?? throw new Exception("there's no such clip"), ct, asStreamer: true);
 
 
 
@@ -363,15 +370,16 @@ public partial class ChatbotManager
 
 
 
-    // the connection is checked when it's the action's turn (it may have changed while it waited)
+    // queued: it posts in chat, so it waits its turn (the connection is checked when its turn comes, it may have changed
+    // while it waited); everything else runs straight away
     private async Task<bool> TryRunActionAsync(string what, Func<TwitchSession, string, CancellationToken, Task> action, CancellationToken ct,
-        bool asStreamer = false)
+        bool asStreamer = false, bool queued = false)
     {
         var result = await TryRunActionAsync<bool>(what, async (account, channelId, token) =>
         {
             await action(account, channelId, token);
             return true;
-        }, ct, asStreamer);
+        }, ct, asStreamer, queued);
         return result.Ok;
     }
 
@@ -380,8 +388,11 @@ public partial class ChatbotManager
     // the same for actions that give something back (e.g. reading a reward), Value is default when it failed
     // done as the bot if it's connected (or must be, see ChatOnlyAsBot), unless asStreamer (things only the broadcaster can do)
     private async Task<(bool Ok, T? Value)> TryRunActionAsync<T>(string what, Func<TwitchSession, string, CancellationToken, Task<T>> action,
-        CancellationToken ct, bool asStreamer = false) =>
-        await _actions.RunAsync<(bool, T?)>(async () =>
+        CancellationToken ct, bool asStreamer = false, bool queued = false)
+    {
+        return queued ? await _actions.RunAsync(RunAsync, ct) : await RunAsync();
+
+        async Task<(bool, T?)> RunAsync()
         {
             var streamer = _streamer;
             if (streamer == null)
@@ -422,7 +433,8 @@ public partial class ChatbotManager
                 AppLog.WriteError($"can't {what} ({ex.Message})");
                 return (false, default);
             }
-        }, ct);
+        }
+    }
 
 
 

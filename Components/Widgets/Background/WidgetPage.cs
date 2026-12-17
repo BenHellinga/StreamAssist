@@ -593,7 +593,7 @@ function shade(hex, k) {
 const holes = document.createElement("canvas"), holesCtx = holes.getContext("2d"); // the negative dice's layer
 const dieText = (label, sides) => sides >= 9 && (label === 6 || label === 9) ? `${label}.` : `${label}`;
 const dieTextSize = text => { const n = text.replace(/^-/, "").replace(/\.$/, "").length; return (n === 1 ? 1.25 : n === 2 ? 0.95 : 0.7) * (text.startsWith("-") ? 0.8 : 1); };
-const numberedUpTo = 100; // dice with more sides have no numbers on their faces (DiceNumbers.NumberedUpTo)
+const numberedUpTo = 20; // dice with more sides have no numbers on their faces (DiceNumbers.NumberedUpTo)
 
 // a face with its number in the middle of what's left of it, as big as fits (DieCut.Moved)
 function movedNumber(face, points) {
@@ -658,8 +658,8 @@ function drawDie(ctx, { d, x, y, h: up, turn, alpha = 1, settled }) {
   const at = shape.vertices.map(v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; }); // each corner once
   const on = v => { const p = apply(turn, v); return [x + p[0] * r, y + p[1] * r]; };
   const sign = d.negative ? "-" : ""; // a negative die's faces say their sign
-  const faceText = label => d.texts[label] ?? sign + dieText(label, d.shape); // what a face says (only changed ones are sent)
-  const numbered = d.shape <= numberedUpTo;
+  const faceText = label => d.texts[label] ?? sign + dieText(label, d.sides); // what a face says (only changed ones are sent)
+  const numbered = d.sides <= numberedUpTo;
   const cut = d.cut && !shape.glyph ? cutOf(d, shape) : null;
   const base = ctx.globalAlpha;
   ctx.globalAlpha = base * alpha;

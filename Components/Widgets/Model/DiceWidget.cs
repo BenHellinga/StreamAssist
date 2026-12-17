@@ -101,6 +101,7 @@ public sealed record DieFaces(double Sides, int Places, double Result, int Shown
     public int ShapeSides => DiceNumbers.ShapeOf(Sides);
     public bool IsNegative => Complex == null && Sides < 0;
     public bool IsDecimal => Places > 0;
+    public bool IsPartStrip => Complex == null && Math.Abs(Sides) is > 0 and < 1; // a d0.75: as much of a strip as it rolled, nothing written on it
     public double Imaginary => Complex?.Imaginary.Result ?? 0;
 
     // its number big once it's landed (a decimal one's to its places, e.g. 3.20; a negative one's with its sign; a
@@ -152,9 +153,10 @@ public sealed record DieRoll(DieShape Shape, DieFaces Faces, bool ShowBig, strin
     public string BigText => Portion == 1 ? Faces.BigText : Faces.Complex != null ? DiceNumbers.Complex(Result, Imaginary) : DiceNumbers.Format(Result);
 
     // whether its number is drawn big once it's landed: a decimal one's too (it's balancing between two numbers), a
-    // complex one's (its numbers are small, and on two faces), and a part one's (it counts other than its number). Never
-    // a taken-away one's: it would pop up before the throw
-    public bool IsBig => !IsReversed && (Faces.Complex != null || DiceNumbers.IsBig(ShowBig, Shape.Sides) || (Faces.IsDecimal && !Shape.LandsAnyway) || Portion != 1);
+    // complex one's (its numbers are small, and on two faces), a part strip's (it has none on it), and a part one's (it
+    // counts other than its number). Never a taken-away one's: it would pop up before the throw
+    public bool IsBig => !IsReversed && (Faces.Complex != null || DiceNumbers.IsBig(ShowBig, Shape.Sides) || (Faces.IsDecimal && !Shape.LandsAnyway)
+        || Faces.IsPartStrip || Portion != 1);
 }
 
 
@@ -482,18 +484,20 @@ public sealed class DiceMotion
 
         // its number first: one between two faces is thrown to balance between them, and a part die as what's left of it
         // (one with that many sides its faces aren't numbered is only drawn tipped: Lean)
+        // (a die between d0 and d1 is as much of a strip as it rolled, and a part one is cut from that)
         var numbers = group.Select(d => IsComplex(d) ? 0 : Pick(dice[d].Sides, places?[d] ?? 0, random)).ToList();
-        var cuts = group.Select(d => IsComplex(d) ? null : DieCut.Random(DieShape.For(DiceNumbers.ShapeOf(dice[d].Sides)), portionOf(d), random)).ToList();
+        var shapes = group.Select((d, g) => ShapeFor(dice[d].Sides, numbers[g])).ToList();
+        var cuts = group.Select((d, g) => IsComplex(d) ? null : DieCut.Random(shapes[g], portionOf(d), random)).ToList();
         var bodies = group.Select((d, g) =>
         {
-            var shape = DieShape.For(DiceNumbers.ShapeOf(dice[d].Sides));
+            var shape = shapes[g];
             if (IsComplex(d) || shape.LandsAnyway) return null;
             if (cuts[g] is { } cut) return DieBody.Part(shape, cut, portionOf(d));
             var between = Between(shape, numbers[g]).Share;
             return between > 0 && shape.Sides <= DiceNumbers.NumberedUpTo ? DieBody.Balancing(shape, between) : null;
         }).ToList();
 
-        var (simulated, simSeconds, simHits) = DicePhysics.Simulate([.. group.Select(d => DiceNumbers.ShapeOf(dice[d].Sides))], width / unit, height / unit, random,
+        var (simulated, simSeconds, simHits) = DicePhysics.Simulate(shapes, width / unit, height / unit, random,
             [.. group.Select(d => !IsComplex(d) && dice[d].Sides < 0)], [.. group.Select(IsComplex)], bodies, lying);
         var speed = simSeconds / seconds; // physics seconds a second
 
@@ -537,8 +541,8 @@ public sealed class DiceMotion
             rolls.Add((d, new DieRoll(die.Shape, faces, !die.Top, dice[d].Color, dice[d].NumberColor, path, portion, cuts[g])));
         }
 
-        var still = group.Select((d, g) => (d, new LyingDie(simulated[g].Shape.Sides, simulated[g].Body, simulated[g].Positions[^1], simulated[g].Turns[^1], dice[d].Sides < 0)))
-            .Where(l => !IsComplex(l.d) && DieShape.For(l.Item2.Sides).Glyph == null).ToList();
+        var still = group.Select((d, g) => (d, new LyingDie(simulated[g].Shape, simulated[g].Body, simulated[g].Positions[^1], simulated[g].Turns[^1], dice[d].Sides < 0)))
+            .Where(l => !IsComplex(l.d) && l.Item2.Shape.Glyph == null).ToList();
         return (rolls, [.. simHits.Select(t => TimeSpan.FromSeconds(Math.Min(t / speed, seconds)))], still);
     }
 
@@ -559,13 +563,23 @@ public sealed class DiceMotion
 
 
 
-    // a number from 1 to sides (either way, its sign left off), every one places apart as likely (a d0's is always 0)
+    // a number from 1 to sides (either way, its sign left off), every one places apart as likely (a d0's is always 0;
+    // one between d0 and d1 from 0 to its sides: a d0.75 from 0 to 0.75)
     private static double Pick(double sides, int places, Random random)
     {
         var top = Math.Abs(sides);
         var step = Math.Pow(10, -places);
-        return top < 1 ? 0 : Math.Round(1 + random.Next((int)Math.Round((top - 1) / step) + 1) * step, places);
+        if (top == 0) return 0;
+        if (top < 1) return Math.Round(random.Next((int)Math.Round(top / step) + 1) * step, places);
+        return Math.Round(1 + random.Next((int)Math.Round((top - 1) / step) + 1) * step, places);
     }
+
+
+
+    // a die's shape: its number of sides' (a d5.5's is a d6), or, between d0 and d1, as much of the d1's strip as its
+    // number (a sliver for 0)
+    public static DieShape ShapeFor(double sides, double number) =>
+        Math.Abs(sides) is > 0 and < 1 ? DieShape.Strip(Math.Abs(number)) : DieShape.For(DiceNumbers.ShapeOf(sides));
 
 
 
@@ -1099,7 +1113,7 @@ public sealed class DiceWidget : QueueWidget
         var rows = (count + perRow - 1) / perRow;
         var resting = thrown.Select((d, i) =>
         {
-            var shape = DieShape.For(DiceNumbers.ShapeOf(d.Sides));
+            var shape = DiceMotion.ShapeFor(d.Sides, d.Sides); // a d0.75 as much of a strip as it can be
             var faces = DieFaces.Resting(d.Sides, d.Places);
             var alpha = d.Portion < 0 ? 0.5 : 1;
             var (row, col) = (i / perRow, i % perRow);

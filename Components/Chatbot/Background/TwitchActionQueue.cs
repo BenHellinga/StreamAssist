@@ -6,8 +6,8 @@ namespace StreamAssist.Components.Chatbot.Background;
 
 
 
-// everything the app does on twitch (chat messages, timeouts, bans, deletes) takes turns here, at most one per interval,
-// in the order they were asked for, so a busy chat can't make the account spam twitch (and get rate limited or flagged)
+// what the app posts in chat (messages, announcements) takes turns here, at most one per interval, in the order they
+// were asked for, so a busy chat can't make the account spam chat (and get rate limited or flagged)
 public sealed class TwitchActionQueue
 {
     // private

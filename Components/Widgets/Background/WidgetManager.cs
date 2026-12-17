@@ -455,7 +455,7 @@ public sealed class WidgetManager : IDisposable
 
 
 
-    // a roll: the board, every die's shape (once per number of sides: its corners, and each face's corners, number and
+    // a roll: the board, every die's shape (once each, by its key: its corners, and each face's corners, number and
     // directions), each die's numbers and path (x, y, height and turn, flattened, every DiceMotion.SampleSeconds), how
     // far in it is. A complex die has no shape: its two parts (corners, each edge's number, the edge it lands on, when) and its
     // tumble instead (its path's turn is each part's turn and how far through its tumble it is).
@@ -465,8 +465,8 @@ public sealed class WidgetManager : IDisposable
         var motion = run.Motion!;
         static JsonArray Vector(V3 v) => [Math.Round(v.X, 4), Math.Round(v.Y, 4), Math.Round(v.Z, 4)];
         var shapes = new JsonObject();
-        foreach (var shape in motion.Dice.Where(d => d.Faces.Complex == null).Select(d => d.Shape).Distinct())
-            shapes[shape.Sides.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+        foreach (var shape in motion.Dice.Where(d => d.Faces.Complex == null).Select(d => d.Shape).DistinctBy(s => s.Key))
+            shapes[shape.Key] = new JsonObject
             {
                 ["mesh"] = shape.IsMesh,
                 ["glyph"] = shape.Glyph,
@@ -493,7 +493,8 @@ public sealed class WidgetManager : IDisposable
             ["shapes"] = shapes,
             ["dice"] = new JsonArray([.. motion.Dice.Select(d => (JsonNode)new JsonObject
             {
-                ["shape"] = d.Shape.Sides,
+                ["shape"] = d.Shape.Key,
+                ["sides"] = d.Shape.Sides,
                 ["negative"] = d.Faces.IsNegative,
                 ["color"] = DiceWidget.ColorFor(d.Faces, d.Color, run.Color),
                 ["numberColor"] = DiceWidget.ColorFor(d.Faces, d.NumberColor, run.NumberColor),

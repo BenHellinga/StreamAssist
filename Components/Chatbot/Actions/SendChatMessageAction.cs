@@ -14,7 +14,7 @@ public class SendChatMessageAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Send Chat Message";
-    [JsonIgnore] public override string Description => "Sends a message to your Twitch chat (type it, {name} is replaced with a parameter, e.g. {user}, or place a text block). Sent as the bot if it's connected, otherwise as the streamer, unless Chat only as bot is ticked. Twitch actions wait their turn, one per second. Reply answers the chat message that started this run as a threaded reply (a plain message if it wasn't started by one). Shared Chat: during a shared chat, This channel only keeps it out of the other channels' chats, All channels sends it to every one.";
+    [JsonIgnore] public override string Description => "Sends a message to your Twitch chat (type it, {name} is replaced with a parameter, e.g. {user}, or place a text block). Sent as the bot if it's connected, otherwise as the streamer, unless Chat only as bot is ticked. Chat messages wait their turn, two per second. Reply answers the chat message that started this run as a threaded reply (a plain message if it wasn't started by one). Shared Chat: during a shared chat, This channel only keeps it out of the other channels' chats, All channels sends it to every one.";
     [JsonIgnore] public override string? Subgroup => "Chat";
 
 

@@ -82,7 +82,7 @@ public sealed record DieRule(DieMatch? Reroll = null, bool RerollsOnce = false, 
         Parse(text) is not { } rule ? $"'{text}' isn't something dice do, like kh3, ! or r1"
         : rule == None ? ""
         : isComplex ? "complex dice have no highest or lowest"
-        : rule.Explode != null && Math.Abs(sides) <= 1 ? "a die that explodes needs more than 1 side"
+        : rule.Explode != null && Math.Abs(sides) is 0 or 1 ? "a d0 or d1 can't explode, it always rolls its highest"
         : "";
 
     /// <summary>As it's written ("r1>=5!kh3").</summary>

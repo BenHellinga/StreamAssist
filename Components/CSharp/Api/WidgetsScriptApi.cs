@@ -298,8 +298,8 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
         ClipInfo? picked = null;
         var (outcome, _) = await Ended<bool>(async done =>
         {
-            var (clip, _) = await PlayClipAsync(clipWidget, play.Channel, changes, play.Label ?? "",
-                whenStarts == null ? null : info => whenStarts(Clip(info)), o => done(o, true));
+            var (clip, _) = await UiThread.RunAsync(() => PlayClipHereAsync(clipWidget, play.Channel, play.Url, changes, play.Label ?? "",
+                whenStarts == null ? null : info => whenStarts(Clip(info)), o => done(o, true)));
             picked = clip;
             return clip != null;
         });
@@ -312,18 +312,22 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
     // off); ended runs on the UI thread
     public Task<(ClipInfo? Clip, string Channel)> PlayClipAsync(string clipWidget, string channel, ClipChanges? changes, string label,
         Action<ClipInfo>? starts, Action<RunOutcome> ended) =>
-        UiThread.RunAsync(() => PlayClipHereAsync(clipWidget, channel, changes, label, starts, ended));
+        UiThread.RunAsync(() => PlayClipHereAsync(clipWidget, channel, null, changes, label, starts, ended));
 
 
 
-    private async Task<(ClipInfo? Clip, string Channel)> PlayClipHereAsync(string clipWidget, string channel, ClipChanges? changes,
+    // a random clip of channel, or the clip url is a link to (one or the other)
+    private async Task<(ClipInfo? Clip, string Channel)> PlayClipHereAsync(string clipWidget, string? channel, string? url, ClipChanges? changes,
         string label, Action<ClipInfo>? starts, Action<RunOutcome> ended)
     {
         var widget = Find<ClipWidget>(clipWidget, WidgetKind.Clip);
         if (widget.IsDisabled) return (null, "");
 
-        var login = channel.Trim().TrimStart('@');
-        if (login == "") throw Error("no channel");
+        var login = channel?.Trim().TrimStart('@') ?? "";
+        var link = url?.Trim() ?? "";
+        if (login == "" && link == "") throw Error("no channel or clip link");
+        if (login != "" && link != "") throw Error("a channel or a clip link, not both");
+        var clipId = link == "" ? null : ClipPicker.ClipIdOf(link) ?? throw Error($"'{link}' isn't a twitch clip link");
         if (changes != null)
         {
             if (widget.CheckChanges(changes) is { Length: > 0 } bad) throw Error(bad);
@@ -331,8 +335,16 @@ public sealed class WidgetsScriptApi(TriggerContext context) : ScriptApiPart(con
         }
         var chatbot = Need(GlobalContext.ChatbotManager, "chatbot");
 
-        var (ok, clip, name) = await ClipPicker.TryPickAsync(chatbot, widget, login, Token);
-        if (!ok) throw Logged("clips not read");
+        bool ok;
+        ClipInfo? clip;
+        string name;
+        if (clipId != null)
+        {
+            (ok, clip) = await ClipPicker.TryFindAsync(chatbot, clipId, Token);
+            name = clip?.Channel ?? "";
+        }
+        else (ok, clip, name) = await ClipPicker.TryPickAsync(chatbot, widget, login, Token);
+        if (!ok) throw Logged(clipId != null ? "clip not read" : "clips not read");
         if (clip == null || widget.TryQueueClip(clip, label, starts == null ? null : () => starts(clip), ended) == null) return (null, name);
         return (clip, name);
     }

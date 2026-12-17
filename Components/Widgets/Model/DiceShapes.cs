@@ -100,7 +100,9 @@ public sealed record DieFace(int[] Corners, int Label, V3 Center, V3 Normal, V3 
 // convex), d2 a coin (a smooth rim), d3 a triangular prism, d4, d6,
 // d8, d12 and d20 the usual solids, other even dice up to d24 d10-like (trapezohedrons, every face a kite), everything
 // else (odd ones, and from d26) a ball of evenly spread faces. Each is the space inside one plane per face, so every
-// numbered face is really there. Numbers are paired so opposite faces add up to sides + 1, like real dice
+// numbered face is really there. Numbers are paired so opposite faces add up to sides + 1, like real dice. A die between
+// d0 and d1 (a d0.75) is part of the d1's strip, as much of it as the number it rolled (Strip: 0.3 is 30% of the way
+// round), its ends open and capped
 public sealed class DieShape
 {
     // private
@@ -117,6 +119,7 @@ public sealed class DieShape
 
 
     public int Sides { get; }
+    public string Key { get; } // tells shapes apart where they're sent once each (the page): its sides, or a part strip's share
     public double Size { get; } // how far its farthest corner is from its middle (1, a coin's 0.5)
     public bool IsMesh { get; }
     public string? Glyph { get; } // a d0's "0": drawn as just that text, turned flat on the table (its shape is the puck)
@@ -131,9 +134,10 @@ public sealed class DieShape
 
 
 
-    private DieShape(int sides, IReadOnlyList<V3> vertices, IReadOnlyList<DieFace> faces, bool isMesh = false, string? glyph = null)
+    private DieShape(int sides, IReadOnlyList<V3> vertices, IReadOnlyList<DieFace> faces, bool isMesh = false, string? glyph = null, string? key = null)
     {
         Sides = sides;
+        Key = key ?? sides.ToString(System.Globalization.CultureInfo.InvariantCulture);
         IsMesh = isMesh;
         Glyph = glyph;
         Size = vertices.Max(v => v.Length);
@@ -150,6 +154,37 @@ public sealed class DieShape
 
     // made once per number of sides, then kept
     public static DieShape For(int sides) => Shapes.GetOrAdd(sides, Build);
+
+
+
+    // part of the d1's strip: share of the way round (0 to 1; a share under SmallestStrip is a sliver that big), as thick
+    // and wide as the whole strip and turning the same half turn per round, its middle at its own middle. Made each time
+    // (any share can come up)
+    public static DieShape Strip(double share)
+    {
+        var part = Math.Clamp(share, SmallestStrip, 1);
+        var count = Math.Max(1, (int)Math.Ceiling(StripRound * part));
+        var rings = Enumerable.Range(0, count + 1).Select(i => StripRing(Math.Tau * part * i / count)).ToList();
+        var scale = 1 / Scale([.. Enumerable.Range(0, StripRound).Select(i => StripRing(Math.Tau * i / StripRound))]); // the whole strip's
+        var middle = rings.SelectMany(r => r).Aggregate(new V3(0, 0, 0), (sum, v) => sum + v) * (1.0 / (rings.Count * 4));
+        var scaled = rings.SelectMany(r => r).Select(v => (v - middle) * scale).ToList();
+
+        // the band's four sides between each two rings (facing out from the band's middle), then its two cut ends
+        var faces = new List<DieFace>();
+        V3 Centre(int i) => Enumerable.Range(0, 4).Aggregate(new V3(0, 0, 0), (sum, k) => sum + scaled[i * 4 + k]) * 0.25;
+        for (var i = 0; i < count; i++)
+            for (var k = 0; k < 4; k++)
+            {
+                int[] corners = [i * 4 + k, (i + 1) * 4 + k, (i + 1) * 4 + (k + 1) % 4, i * 4 + (k + 1) % 4];
+                var normal = (scaled[corners[2]] - scaled[corners[0]]).Cross(scaled[corners[3]] - scaled[corners[1]]).Normalized;
+                var center = corners.Aggregate(new V3(0, 0, 0), (sum, c) => sum + scaled[c]) * 0.25;
+                if (normal.Dot(center - (Centre(i) + Centre(i + 1)) * 0.5) < 0) normal = normal * -1;
+                faces.Add(Face(corners, 0, normal, scaled));
+            }
+        faces.Add(Face([3, 2, 1, 0], 0, (Centre(0) - Centre(1)).Normalized, scaled));
+        faces.Add(Face([.. Enumerable.Range(count * 4, 4)], 0, (Centre(count) - Centre(count - 1)).Normalized, scaled));
+        return new DieShape(1, scaled, faces, isMesh: true, key: "strip " + part.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture));
+    }
 
 
 
@@ -295,21 +330,28 @@ public sealed class DieShape
     // a d1: a Möbius strip, a thin band with a half twist, as a solid (a flat rectangle swept round a circle, turning half
     // way round as it goes). A 1 is printed on both wide sides where the band lies flat (facing up or down when the ring
     // lies on the table), standing across the band
+    private const int StripRound = 64; // rings round the whole strip
+    private const double StripHalf = 0.45, StripThick = 0.078; // half the band's width and thickness (a quarter of a full-size coin's), its middle circle's radius being 1
+    public const double SmallestStrip = 0.02; // the least of a strip a part one is (one that rolled 0: a sliver)
+
+
+
+    // the band's four corners u radians round the strip
+    private static V3[] StripRing(double u)
+    {
+        (double V, double W)[] section = [(-StripHalf, -StripThick), (StripHalf, -StripThick), (StripHalf, StripThick), (-StripHalf, StripThick)];
+        var outward = new V3(Math.Cos(u), Math.Sin(u), 0);
+        var across = outward * Math.Cos(u / 2) + new V3(0, 0, Math.Sin(u / 2)); // the band's width, turning half a turn
+        var through = outward * -Math.Sin(u / 2) + new V3(0, 0, Math.Cos(u / 2)); // its thickness
+        return [.. section.Select(c => outward + across * c.V + through * c.W)];
+    }
+
+
+
     private static DieShape Mobius()
     {
-        const int around = 64;
-        const double half = 0.45, thick = 0.078; // half the band's width and thickness (a quarter of a full-size coin's), its middle circle's radius being 1
-        (double V, double W)[] section = [(-half, -thick), (half, -thick), (half, thick), (-half, thick)];
-
-        var rings = new List<V3[]>();
-        for (var i = 0; i < around; i++)
-        {
-            var u = Math.Tau * i / around;
-            var outward = new V3(Math.Cos(u), Math.Sin(u), 0);
-            var across = outward * Math.Cos(u / 2) + new V3(0, 0, Math.Sin(u / 2)); // the band's width, turning half a turn
-            var through = outward * -Math.Sin(u / 2) + new V3(0, 0, Math.Cos(u / 2)); // its thickness
-            rings.Add([.. section.Select(c => outward + across * c.V + through * c.W)]);
-        }
+        const double half = StripHalf;
+        var rings = Enumerable.Range(0, StripRound).Select(i => StripRing(Math.Tau * i / StripRound)).ToList();
 
         // round once, the rectangle has turned half a turn: each corner meets the opposite one
         return Solid(1, rings, twist: 2, (face, i, k, scaled) =>
@@ -477,7 +519,7 @@ public sealed class DieShape
 public static class DiceNumbers
 {
     public const int BigAbove = 20;
-    public const int NumberedUpTo = 100;
+    public const int NumberedUpTo = 20; // more would be a lot of small numbers to draw (100d100 lagged)
 
 
 

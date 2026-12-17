@@ -154,8 +154,9 @@ public interface IWidgets
 
 
     /// <summary>
-    /// Queues a random clip of a channel (one of its most viewed that fits the widget's settings) and finishes once it
-    /// has played. <see cref="ClipResult.Clip"/> is null when the channel has none that fit.
+    /// Queues a random clip of a channel (one of its most viewed that fits the widget's settings), or the clip a link is
+    /// to (whatever its length), and finishes once it has played. <see cref="ClipResult.Clip"/> is null when the channel
+    /// has none that fit.
     /// </summary>
     Task<ClipResult> PlayClipAsync(string clipWidget, ClipPlay play);
 
@@ -344,7 +345,9 @@ public enum DiceKeep { All, Highest, Lowest }
 /// about and always rolls 0, a d1 a Möbius strip that always rolls 1, a coin, a prism, the usual d4-d20, d10-style dice up
 /// to d24, then rounder and rounder ones) and its colours (like #FF8800; empty: the widget's). A die with decimal places
 /// (Places: 1 for 5.5 or 20.0, 2 for 20.05) rolls anywhere from 1 to its sides in steps of those places, on the next die up
-/// (a d5.5 is a d6), balancing on the edge between two numbers (3.2: mostly on the 3, a fifth of the way to the 4).
+/// (a d5.5 is a d6), balancing on the edge between two numbers (3.2: mostly on the 3, a fifth of the way to the 4). One
+/// between d0 and d1 (a d0.75) rolls from 0 to its sides instead, and is that much of the d1's strip (0.3: 30% of the way
+/// round; 0: a sliver), its number shown once it lands.
 /// Negative sides (-6) roll a negative number and are drawn inverted. A plain number works too, e.g. <c>[6, 6, 20]</c>.
 /// <para>
 /// A complex die (Imaginary not 0, e.g. <c>new Die(6, Imaginary: 4)</c>, notation "d(6+4i)") rolls a real number and an
@@ -551,7 +554,7 @@ public sealed record Die(double Sides, string Color = "", string NumberColor = "
         double.IsNaN(sides) || Math.Abs(sides) > most ? (most == MaxSides ? $"dice have up to {MaxSides} sides either way" : $"each part of a complex die has up to {most} sides either way")
         : places is < 0 or > MaxPlaces ? $"dice have up to {MaxPlaces} decimal places"
         : Math.Abs(sides * Math.Pow(10, places) - Math.Round(sides * Math.Pow(10, places))) > 1e-6 ? $"{sides} has more than {places} decimal places"
-        : places > 0 && Math.Abs(sides) <= 1 ? "a decimal die needs more than 1 side"
+        : places > 0 && Math.Abs(sides) is 0 or 1 ? "a decimal die can't be exactly 0 or 1"
         : "";
 
     // a number of sides as written, and its decimal places as written (20.0 has 1, 20.05 has 2)
@@ -709,11 +712,19 @@ public sealed class Alert
 
 
 
-/// <summary>A clip to play: from <see cref="Channel"/>, picked as the widget is set (or as set here, which becomes its own).</summary>
+/// <summary>
+/// A clip to play: a random one from <see cref="Channel"/>, picked as the widget is set (or as set here, which becomes
+/// its own), or the one <see cref="Url"/> is a link to. Give one of the two.
+/// </summary>
 public sealed class ClipPlay
 {
     /// <summary>The channel to take a random clip from.</summary>
-    public required string Channel { get; init; }
+    public string? Channel { get; init; }
+
+    /// <summary>
+    /// A clip's link (clips.twitch.tv/... or twitch.tv/channel/clip/...): plays that clip, whatever its length.
+    /// </summary>
+    public string? Url { get; init; }
 
     /// <summary>What its queue row says (null: the channel's name).</summary>
     public string? Label { get; init; }

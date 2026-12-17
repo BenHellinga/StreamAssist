@@ -337,7 +337,22 @@ public static class TwitchApi
     public static async Task<List<StreamAssist.Scripting.TwitchClip>> GetClipsAsync(TwitchSession session, string broadcasterId, CancellationToken ct)
     {
         var result = await HelixAsync(session, HttpMethod.Get, $"clips?broadcaster_id={E(broadcasterId)}&first=100", null, ct);
-        return result.GetProperty("data").EnumerateArray().Select(clip => new StreamAssist.Scripting.TwitchClip(
+        return ClipsIn(result);
+    }
+
+
+
+    // one clip by its id (the last part of its link), null if there's no such clip
+    public static async Task<StreamAssist.Scripting.TwitchClip?> GetClipAsync(TwitchSession session, string clipId, CancellationToken ct)
+    {
+        var result = await HelixAsync(session, HttpMethod.Get, $"clips?id={E(clipId)}", null, ct);
+        return ClipsIn(result).FirstOrDefault();
+    }
+
+
+
+    private static List<StreamAssist.Scripting.TwitchClip> ClipsIn(JsonElement result) =>
+        result.GetProperty("data").EnumerateArray().Select(clip => new StreamAssist.Scripting.TwitchClip(
             clip.GetProperty("id").GetString() ?? "",
             clip.GetProperty("url").GetString() ?? "",
             clip.GetProperty("title").GetString() ?? "",
@@ -345,7 +360,6 @@ public static class TwitchApi
             clip.GetProperty("duration").GetDouble(),
             clip.TryGetProperty("thumbnail_url", out var thumbnail) ? thumbnail.GetString() ?? "" : "",
             clip.TryGetProperty("view_count", out var views) ? views.GetInt32() : 0)).Where(c => c.Id != "").ToList();
-    }
 
 
 

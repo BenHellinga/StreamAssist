@@ -7,7 +7,7 @@ namespace StreamAssist.Scripting;
 
 
 /// <summary>
-/// Your Twitch channel. Requests wait their turn (one per second, shared with the blocks), are done as the bot if it's
+/// Your Twitch channel. Chat messages wait their turn (two per second, shared with the blocks); requests are done as the bot if it's
 /// connected and otherwise as you (unless Chat only as bot is ticked), except the ones only the broadcaster can do,
 /// which are always done as you. Users are login names (an @ in front is fine). A request that fails is logged and
 /// throws a <see cref="StreamAssistException"/>.

@@ -20,9 +20,9 @@ public sealed record SimulatedDie(DieShape Shape, V3[] Positions, Quat[] Turns, 
 
 
 
-// a die lying still from before, that others thrown later hit: its sides and body (null: its own shape), where its own middle
-// is and how it's turned (in die radii), and whether it's a negative one (only they hit it)
-public sealed record LyingDie(int Sides, DieBody? Body, V3 At, Quat Turn, bool Negative);
+// a die lying still from before, that others thrown later hit: its shape and body (null: its shape itself), where its own
+// middle is and how it's turned (in die radii), and whether it's a negative one (only they hit it)
+public sealed record LyingDie(DieShape Shape, DieBody? Body, V3 At, Quat Turn, bool Negative);
 
 
 
@@ -70,16 +70,23 @@ public static class DicePhysics
     // drawn, not simulated). thrownAs: what's thrown in place of each die (a balancing one's, a cut one's); null: itself. lying: dice already on the
     // board, which don't move
     public static (SimulatedDie[] Dice, double Seconds, List<double> Hits) Simulate(IReadOnlyList<int> sides, double width, double height, Random random,
+        IReadOnlyList<bool>? negative = null, IReadOnlyList<bool>? complex = null, IReadOnlyList<DieBody?>? thrownAs = null, IReadOnlyList<LyingDie>? lying = null) =>
+        Simulate([.. sides.Select(DieShape.For)], width, height, random, negative, complex, thrownAs, lying);
+
+
+
+    // the same for dice by their shapes (a part strip has its own)
+    public static (SimulatedDie[] Dice, double Seconds, List<double> Hits) Simulate(IReadOnlyList<DieShape> shapes, double width, double height, Random random,
         IReadOnlyList<bool>? negative = null, IReadOnlyList<bool>? complex = null, IReadOnlyList<DieBody?>? thrownAs = null, IReadOnlyList<LyingDie>? lying = null)
     {
-        var balls = complex ?? [.. sides.Select(_ => false)];
-        var kinds = sides.Select((_, i) => balls[i] ? 2 : negative?[i] == true ? 1 : 0).ToList();
-        var stands = thrownAs ?? [.. sides.Select(_ => (DieBody?)null)];
+        var balls = complex ?? [.. shapes.Select(_ => false)];
+        var kinds = shapes.Select((_, i) => balls[i] ? 2 : negative?[i] == true ? 1 : 0).ToList();
+        var stands = thrownAs ?? [.. shapes.Select(_ => (DieBody?)null)];
         var clock = Stopwatch.StartNew();
         for (var attempt = 1; ; attempt++)
         {
             var last = attempt >= MaxTries || clock.Elapsed.TotalSeconds > MaxTrySeconds;
-            if (Once(sides, kinds, stands, lying ?? [], width, height, random, last) is { } done)
+            if (Once(shapes, kinds, stands, lying ?? [], width, height, random, last) is { } done)
                 return done;
         }
     }
@@ -90,7 +97,7 @@ public static class DicePhysics
 
     // one throw; null if it has to be thrown again (never when it's the last)
     // kinds: 0 a die, 1 a negative die, 2 a complex die (a ball); each only hits its own kind
-    private static (SimulatedDie[], double, List<double>)? Once(IReadOnlyList<int> sides, IReadOnlyList<int> kinds, IReadOnlyList<DieBody?> stands, IReadOnlyList<LyingDie> lying, double width, double height, Random random, bool last)
+    private static (SimulatedDie[], double, List<double>)? Once(IReadOnlyList<DieShape> shapes, IReadOnlyList<int> kinds, IReadOnlyList<DieBody?> stands, IReadOnlyList<LyingDie> lying, double width, double height, Random random, bool last)
     {
         using var world = new World();
         world.Gravity = new JVector(0, 0, -Gravity);
@@ -115,15 +122,15 @@ public static class DicePhysics
         var edge = random.Next(4);
         var (along, across) = edge < 2 ? (height, width) : (width, height);
         var perRow = Math.Max(1, (int)((along - 1) / 2.2));
-        var rows = (sides.Count + perRow - 1) / perRow;
+        var rows = (shapes.Count + perRow - 1) / perRow;
         var heading = (random.NextDouble() - 0.5) * 1.2;
         var middle = along * (0.3 + random.NextDouble() * 0.4);
-        var bodies = new RigidBody[sides.Count];
-        var aims = new JVector[sides.Count]; // where each heads for until it's on the board
-        for (var i = 0; i < sides.Count; i++)
+        var bodies = new RigidBody[shapes.Count];
+        var aims = new JVector[shapes.Count]; // where each heads for until it's on the board
+        for (var i = 0; i < shapes.Count; i++)
         {
             var (row, column) = (i / perRow, i % perRow);
-            var inRow = Math.Min(perRow, sides.Count - row * perRow);
+            var inRow = Math.Min(perRow, shapes.Count - row * perRow);
             var at = middle + (column - (inRow - 1) / 2.0) * 2.2 + (random.NextDouble() - 0.5) * 0.4;
             at = along > 2.4 ? Math.Clamp(at, 1.2, along - 1.2) : along / 2;
             var depth = -1.3 - row * 2.2 - random.NextDouble() * 0.3;
@@ -142,7 +149,7 @@ public static class DicePhysics
             aims[i] = new JVector((float)Math.Clamp(x + vx / speed * reach, 1.5, width - 1.5), (float)Math.Clamp(y + vy / speed * reach, 1.5, height - 1.5), 0);
 
             var body = world.CreateRigidBody();
-            body.AddShape(kinds[i] == 2 ? new SphereShape(ComplexRadius) : ShapeOf(sides[i], stands[i]));
+            body.AddShape(kinds[i] == 2 ? new SphereShape(ComplexRadius) : ShapeOf(shapes[i], stands[i]));
             body.Position = new JVector((float)x, (float)y, (float)(2 + random.NextDouble() * 2 + row * 0.5));
             body.Orientation = RandomTurn(random);
             body.Velocity = new JVector((float)vx, (float)vy, (float)(5 + random.NextDouble() * 10));
@@ -151,7 +158,7 @@ public static class DicePhysics
             body.Friction = 0.4f;
             body.Damping = (0.0005f, 0.002f);
             body.Tag = i;
-            if (DieShape.For(sides[i]).Glyph != null && kinds[i] != 2) // a d0's puck: flat, only spinning
+            if (shapes[i].Glyph != null && kinds[i] != 2) // a d0's puck: flat, only spinning
             {
                 body.Orientation = Yaw(random.NextDouble() * Math.Tau);
                 body.AngularVelocity = new JVector(0, 0, (float)((random.Next(2) * 2 - 1) * (10 + random.NextDouble() * 15)));
@@ -164,7 +171,7 @@ public static class DicePhysics
         {
             var (die, turn) = (lying[i], lying[i].Turn);
             var centre = die.Body is { } own ? die.At + turn.ToMat3().Apply(own.Centre) : die.At;
-            var body = Static(world, ShapeOf(die.Sides, die.Body), J(centre), 0.55f, 0.4f);
+            var body = Static(world, ShapeOf(die.Shape, die.Body), J(centre), 0.55f, 0.4f);
             body.Orientation = new JQuaternion((float)turn.X, (float)turn.Y, (float)turn.Z, (float)turn.W);
             body.Tag = bodies.Length + i;
         }
@@ -173,7 +180,7 @@ public static class DicePhysics
         var entered = new bool[bodies.Length + lying.Count];
         Array.Fill(entered, true, bodies.Length, lying.Count);
         world.NarrowPhaseFilter = new EdgeFilter(walls, entered, [.. kinds, .. lying.Select(l => l.Negative ? 1 : 0)],
-            [.. sides.Select((n, i) => kinds[i] != 2 && DieShape.For(n).Glyph != null), .. lying.Select(_ => false)]);
+            [.. shapes.Select((n, i) => kinds[i] != 2 && n.Glyph != null), .. lying.Select(_ => false)]);
         var minimum = (float)(Math.Min(width, height) * EntrySpeed); // how fast one still outside always heads in
 
         var positions = bodies.Select(_ => new List<V3>()).ToArray();
@@ -221,7 +228,7 @@ public static class DicePhysics
             // a d0's puck stays flat: only its spin on the table is kept (it slides and bounces, it never tumbles)
             for (var i = 0; i < bodies.Length; i++)
             {
-                if (DieShape.For(sides[i]).Glyph == null || kinds[i] == 2) continue;
+                if (shapes[i].Glyph == null || kinds[i] == 2) continue;
                 var q = bodies[i].Orientation;
                 var (ax, ay) = (1 - 2 * (q.Y * q.Y + q.Z * q.Z), 2 * (q.X * q.Y + q.W * q.Z)); // where its x axis points
                 bodies[i].Orientation = Yaw(Math.Atan2(ay, ax));
@@ -231,7 +238,7 @@ public static class DicePhysics
             // round dice (and complex dice' balls) on the table slow down (their faces are too small to stop them)
             for (var i = 0; i < bodies.Length; i++)
             {
-                if ((sides[i] <= RoundAbove && kinds[i] != 2) || bodies[i].Position.Z > 1.15) continue;
+                if ((shapes[i].Sides <= RoundAbove && kinds[i] != 2) || bodies[i].Position.Z > 1.15) continue;
                 var keep = 1 - RollingDrag * StepSeconds;
                 var v = bodies[i].Velocity;
                 bodies[i].Velocity = new JVector(v.X * keep, v.Y * keep, v.Z);
@@ -262,7 +269,7 @@ public static class DicePhysics
         var dice = new SimulatedDie[bodies.Length];
         for (var i = 0; i < bodies.Length; i++)
         {
-            var shape = DieShape.For(sides[i]);
+            var shape = shapes[i];
             var end = positions[i][^1];
             var onBoard = end.X > 0 && end.X < width && end.Y > 0 && end.Y < height;
             if (shape.LandsAnyway || kinds[i] == 2) // a d0's 0, a d1's strip, a complex die's ball: lands however it lands (it's the same number whichever way up)
@@ -323,25 +330,25 @@ public static class DicePhysics
 
 
 
-    private static RigidBodyShape ShapeOf(int sides, DieBody? body) => body != null ? new PointCloudShape(body.Points.Select(J).ToList())
-        : DieShape.For(sides).LandsAnyway ? CloudOf(sides) : HullOf(sides).Clone();
+    private static RigidBodyShape ShapeOf(DieShape shape, DieBody? body) => body != null ? new PointCloudShape(body.Points.Select(J).ToList())
+        : shape.LandsAnyway ? CloudOf(shape) : HullOf(shape).Clone();
 
 
 
-    // a die's shape for the physics, from its faces (made once per number of sides; each body gets a copy)
-    private static ConvexHullShape HullOf(int sides)
+    // a die's shape for the physics, from its faces (made once per number of sides; each body gets a copy). Only
+    // convex dice come here, one shape per number of sides
+    private static ConvexHullShape HullOf(DieShape shape)
     {
         lock (Hulls)
         {
-            if (Hulls.TryGetValue(sides, out var hull))
+            if (Hulls.TryGetValue(shape.Sides, out var hull))
                 return hull;
 
-            var shape = DieShape.For(sides);
             var triangles = new List<JTriangle>();
             foreach (var face in shape.Faces)
                 for (var i = 1; i + 1 < face.Corners.Length; i++)
                     triangles.Add(new JTriangle(J(shape.Vertices[face.Corners[0]]), J(shape.Vertices[face.Corners[i]]), J(shape.Vertices[face.Corners[i + 1]])));
-            return Hulls[sides] = new ConvexHullShape(triangles);
+            return Hulls[shape.Sides] = new ConvexHullShape(triangles);
         }
     }
 
@@ -349,7 +356,7 @@ public static class DicePhysics
 
     // a die with no faces to land on (a d0's puck, a d1's strip) for the physics: it collides as the space its points
     // wrap (a strip's hole and twist don't catch anything)
-    private static PointCloudShape CloudOf(int sides) => new(DieShape.For(sides).Vertices.Select(J).ToList());
+    private static PointCloudShape CloudOf(DieShape shape) => new(shape.Vertices.Select(J).ToList());
 
 
 

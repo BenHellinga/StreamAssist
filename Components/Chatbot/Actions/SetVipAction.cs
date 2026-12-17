@@ -15,7 +15,7 @@ public class SetVipAction : ActionBlock
 
 
     [JsonIgnore] public override string Name => "Set VIP";
-    [JsonIgnore] public override string Description => "Makes a user a VIP of your channel, or removes it. User is their name, {user} is whoever triggered this. Done as the streamer. Twitch actions wait their turn, one per second.";
+    [JsonIgnore] public override string Description => "Makes a user a VIP of your channel, or removes it. User is their name, {user} is whoever triggered this. Done as the streamer.";
     [JsonIgnore] public override string? Subgroup => "Moderation";
 
 
